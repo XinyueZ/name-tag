@@ -106,6 +106,8 @@ test('NameTagStyles and ColorPalette produce valid MD3 CSS and distinct colors',
   assert.match(darkCss, /\.nt-scope-threshold-box/)
   assert.match(darkCss, /\.nt-scope-threshold-slider/)
   assert.match(darkCss, /\.nt-hud-chip-scope/)
+  assert.match(darkCss, /\.nt-distance-card/)
+  assert.match(darkCss, /\.nt-distance-tips-bubble/)
   assert.match(lightCss, /\.nt-md-card/)
   assert.notEqual(ColorPalette.strokeFor(0), ColorPalette.strokeFor(1))
 })

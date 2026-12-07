@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import type { BoundingBox, GranularityFilterResult, RecognizedDetection } from '../../invariant'
 import type { CameraScopeAddStatus, CameraScopeCollection } from '../core/CameraScopeModels'
 import { ColorPalette } from '../core/ColorPalette'
+import { DepthPro2InferenceEngine, type DepthMapFrame } from '../core/DepthPro2InferenceEngine'
 import type { LocaleService } from '../core/LocaleService'
 import { CameraScopeDropdown } from './CameraScopeDropdown'
 
@@ -15,6 +16,8 @@ export interface CameraViewportProps {
   readonly filterResult: GranularityFilterResult
   readonly showSuppressed: boolean
   readonly showProbLabels: boolean
+  readonly depthFrame?: DepthMapFrame | null
+  readonly showDepthOverlay?: boolean
   readonly recognizedDetections?: readonly RecognizedDetection[]
   readonly modelStatusBadge: string
   readonly fps: number
@@ -46,6 +49,8 @@ interface ContainedRect {
 export class CanvasOverlayRenderer {
   private static maskScratchCanvas: HTMLCanvasElement | null = null
   private static maskScratchCtx: CanvasRenderingContext2D | null = null
+  private static depthScratchCanvas: HTMLCanvasElement | null = null
+  private static depthScratchCtx: CanvasRenderingContext2D | null = null
 
   public static computeContainedRect(
     viewportW: number,
@@ -176,12 +181,89 @@ export class CanvasOverlayRenderer {
   }
 
   public static formatRecognizedLabel(det: RecognizedDetection): string {
+    let text = det.title
     if (typeof det.similarity === 'number' && Number.isFinite(det.similarity)) {
       const clamped = Math.max(0, Math.min(1, det.similarity))
       const rounded = (Math.round(clamped * 1000) / 1000).toFixed(3)
-      return det.title + ' ' + rounded
+      text = text + ' ' + rounded
     }
-    return det.title
+    if (typeof det.distanceMeters === 'number' && Number.isFinite(det.distanceMeters) && det.distanceMeters > 0) {
+      text = text + ' · ' + det.distanceMeters.toFixed(2) + 'm'
+    }
+    return text
+  }
+
+  private static ensureDepthScratch(width: number, height: number): CanvasRenderingContext2D | null {
+    if (typeof document === 'undefined') return null
+    if (CanvasOverlayRenderer.depthScratchCanvas === null) {
+      CanvasOverlayRenderer.depthScratchCanvas = document.createElement('canvas')
+      CanvasOverlayRenderer.depthScratchCtx = CanvasOverlayRenderer.depthScratchCanvas.getContext('2d')
+    }
+    if (
+      CanvasOverlayRenderer.depthScratchCanvas.width !== width ||
+      CanvasOverlayRenderer.depthScratchCanvas.height !== height
+    ) {
+      CanvasOverlayRenderer.depthScratchCanvas.width = width
+      CanvasOverlayRenderer.depthScratchCanvas.height = height
+    }
+    return CanvasOverlayRenderer.depthScratchCtx
+  }
+
+  private static paintDepthHeatmap(
+    ctx: CanvasRenderingContext2D,
+    depthFrame: DepthMapFrame,
+    contained: ContainedRect,
+    mirror: boolean,
+  ): void {
+    const dw = depthFrame.width
+    const dh = depthFrame.height
+    const scratchCtx = CanvasOverlayRenderer.ensureDepthScratch(dw, dh)
+    if (!scratchCtx || !CanvasOverlayRenderer.depthScratchCanvas) return
+    const values = depthFrame.values
+    const total = dw * dh
+    // Sample every 16th pixel to compute robust 2nd–98th percentile range quickly
+    const sampled: number[] = []
+    for (let i = 0; i < total; i += 16) {
+      const v = values[i]
+      if (Number.isFinite(v) && v > 0.05 && v < 100) sampled.push(v)
+    }
+    if (sampled.length === 0) return
+    sampled.sort((a, b) => a - b)
+    const near = Math.max(0.1, sampled[Math.floor(sampled.length * 0.02)])
+    const far = Math.max(near + 0.2, sampled[Math.min(sampled.length - 1, Math.floor(sampled.length * 0.98))])
+    const invNear = 1 / near
+    const invFar = 1 / far
+    const invSpan = Math.max(1e-6, invNear - invFar)
+
+    const imgData = scratchCtx.createImageData(dw, dh)
+    const out = imgData.data
+    for (let i = 0; i < total; i += 1) {
+      const v = values[i]
+      const d = Number.isFinite(v) ? Math.min(far, Math.max(near, v)) : far
+      const t = (1 / d - invFar) / invSpan
+      const [r, g, b] = DepthPro2InferenceEngine.turboRgb(t)
+      const p = i * 4
+      out[p] = r
+      out[p + 1] = g
+      out[p + 2] = b
+      out[p + 3] = 148
+    }
+    scratchCtx.putImageData(imgData, 0, 0)
+
+    const dx = contained.offsetX + depthFrame.cropX * contained.scaleX
+    const dy = contained.offsetY + depthFrame.cropY * contained.scaleY
+    const rw = depthFrame.cropW * contained.scaleX
+    const rh = depthFrame.cropH * contained.scaleY
+    ctx.save()
+    ctx.imageSmoothingEnabled = true
+    if (mirror) {
+      ctx.translate(contained.offsetX + contained.drawWidth, contained.offsetY)
+      ctx.scale(-1, 1)
+      ctx.drawImage(CanvasOverlayRenderer.depthScratchCanvas, dx - contained.offsetX, dy - contained.offsetY, rw, rh)
+    } else {
+      ctx.drawImage(CanvasOverlayRenderer.depthScratchCanvas, dx, dy, rw, rh)
+    }
+    ctx.restore()
   }
 
   private static drawRoundedRect(
@@ -211,6 +293,8 @@ export class CanvasOverlayRenderer {
     hoveredId: string | null = null,
     showProbLabels = false,
     recognizedDetections: readonly RecognizedDetection[] = [],
+    depthFrame: DepthMapFrame | null = null,
+    showDepthOverlay = false,
   ): void {
     const rectCss = canvas.getBoundingClientRect()
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
@@ -240,6 +324,10 @@ export class CanvasOverlayRenderer {
       frameW,
       frameH,
     )
+
+    if (showDepthOverlay && depthFrame !== null) {
+      CanvasOverlayRenderer.paintDepthHeatmap(ctx, depthFrame, contained, mirror)
+    }
 
     const sampleItem = result.kept[0] ?? (showSuppressed ? result.suppressed[0] : undefined)
     if (sampleItem && sampleItem.maskWidth && sampleItem.maskHeight) {
@@ -364,8 +452,10 @@ export function CameraViewport(props: CameraViewportProps): React.JSX.Element {
       hoveredId,
       props.showProbLabels,
       props.recognizedDetections ?? [],
+      props.depthFrame ?? null,
+      Boolean(props.showDepthOverlay),
     )
-  }, [props.canvasRef, props.videoRef, props.filterResult, props.showSuppressed, props.mirror, hoveredId, props.showProbLabels, props.recognizedDetections])
+  }, [props.canvasRef, props.videoRef, props.filterResult, props.showSuppressed, props.mirror, hoveredId, props.showProbLabels, props.recognizedDetections, props.depthFrame, props.showDepthOverlay])
 
   useEffect(() => {
     const canvas = props.canvasRef.current
@@ -381,11 +471,13 @@ export function CameraViewport(props: CameraViewportProps): React.JSX.Element {
         hoveredId,
         props.showProbLabels,
         props.recognizedDetections ?? [],
+        props.depthFrame ?? null,
+        Boolean(props.showDepthOverlay),
       )
     })
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [props.canvasRef, props.videoRef, props.filterResult, props.showSuppressed, props.mirror, hoveredId, props.showProbLabels, props.recognizedDetections])
+  }, [props.canvasRef, props.videoRef, props.filterResult, props.showSuppressed, props.mirror, hoveredId, props.showProbLabels, props.recognizedDetections, props.depthFrame, props.showDepthOverlay])
 
   return (
     <div className="nt-camera-frame">

@@ -6,9 +6,13 @@ import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import {
+  API_DEPTH_MODEL_PATH,
+  API_DEPTH_MODEL_STATUS_PATH,
   API_MODEL_PATH,
   API_MODEL_STATUS_PATH,
   API_ORT_PREFIX,
+  DEPTH_MODEL_FILENAME,
+  DEPTH_MODEL_REMOTE_URL,
   FASTSAM_MODEL_FILENAME,
   FASTSAM_REMOTE_URL,
   ORT_ASSET_FILES,
@@ -30,6 +34,14 @@ interface ConnectionLike {
   }
 }
 
+interface StaticModelSpec {
+  readonly filename: string
+  readonly remoteUrl: string
+  readonly modelPath: string
+  readonly statusPath: string
+  readonly label: string
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     connection?: ConnectionLike
@@ -37,12 +49,30 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /**
- * NameTagHostServer: Stateless read-only static mirror for ONNX Runtime Web WASM assets
- * and public FastSAM-s weights. Holds zero user data, zero preferences, and zero vectors.
+ * NameTagHostServer: Stateless read-only static mirror for ONNX Runtime Web WASM assets,
+ * public FastSAM-s weights, and public DepthPro2-S weights. Holds zero user data,
+ * zero preferences, and zero vectors.
  */
 export class NameTagHostServer {
+  private static readonly STATIC_MODELS: readonly StaticModelSpec[] = [
+    {
+      filename: FASTSAM_MODEL_FILENAME,
+      remoteUrl: FASTSAM_REMOTE_URL,
+      modelPath: API_MODEL_PATH,
+      statusPath: API_MODEL_STATUS_PATH,
+      label: 'fastsam',
+    },
+    {
+      filename: DEPTH_MODEL_FILENAME,
+      remoteUrl: DEPTH_MODEL_REMOTE_URL,
+      modelPath: API_DEPTH_MODEL_PATH,
+      statusPath: API_DEPTH_MODEL_STATUS_PATH,
+      label: 'depthpro2',
+    },
+  ]
+
   private readonly pluginRoot: string
-  private inFlightDownload: Promise<string> | null = null
+  private readonly inFlightDownloads = new Map<string, Promise<string>>()
 
   public constructor(pluginRoot?: string) {
     this.pluginRoot = pluginRoot ?? NameTagHostServer.resolvePluginRoot()
@@ -58,12 +88,12 @@ export class NameTagHostServer {
     return join(dshHome, 'cache', 'name-tag')
   }
 
-  public static resolveCacheFilePath(): string {
-    return join(NameTagHostServer.resolveCacheDir(), FASTSAM_MODEL_FILENAME)
+  public static resolveCacheFilePath(filename = FASTSAM_MODEL_FILENAME): string {
+    return join(NameTagHostServer.resolveCacheDir(), filename)
   }
 
-  public static resolveBundledModelPath(pluginRoot: string): string {
-    return join(pluginRoot, 'models', FASTSAM_MODEL_FILENAME)
+  public static resolveBundledModelPath(pluginRoot: string, filename = FASTSAM_MODEL_FILENAME): string {
+    return join(pluginRoot, 'models', filename)
   }
 
   public static resolveOrtDistDir(): string | null {
@@ -94,10 +124,12 @@ export class NameTagHostServer {
     }
   }
 
-  public async findExistingLocalModel(): Promise<{ path: string; sizeBytes: number } | null> {
+  public async findExistingLocalModel(
+    filename = FASTSAM_MODEL_FILENAME,
+  ): Promise<{ path: string; sizeBytes: number } | null> {
     const candidates = [
-      NameTagHostServer.resolveBundledModelPath(this.pluginRoot),
-      NameTagHostServer.resolveCacheFilePath(),
+      NameTagHostServer.resolveBundledModelPath(this.pluginRoot, filename),
+      NameTagHostServer.resolveCacheFilePath(filename),
     ]
     for (const candidate of candidates) {
       const sizeBytes = await NameTagHostServer.statIfExists(candidate)
@@ -108,39 +140,47 @@ export class NameTagHostServer {
     return null
   }
 
-  public async getModelStatus(): Promise<ModelStatusResponse> {
-    const existing = await this.findExistingLocalModel()
-    const cachePath = NameTagHostServer.resolveCacheFilePath()
+  public async getModelStatus(
+    filename = FASTSAM_MODEL_FILENAME,
+    remoteUrl = FASTSAM_REMOTE_URL,
+  ): Promise<ModelStatusResponse> {
+    const existing = await this.findExistingLocalModel(filename)
+    const cachePath = NameTagHostServer.resolveCacheFilePath(filename)
     return {
       exists: existing !== null,
-      filename: FASTSAM_MODEL_FILENAME,
+      filename,
       sizeBytes: existing?.sizeBytes ?? 0,
       cachePath: existing?.path ?? cachePath,
-      remoteUrl: FASTSAM_REMOTE_URL,
+      remoteUrl,
     }
   }
 
-  private async ensureModelOnDisk(): Promise<{ path: string; source: 'local-disk' | 'remote-lazyload' }> {
-    const existing = await this.findExistingLocalModel()
+  private async ensureModelOnDisk(
+    filename: string,
+    remoteUrl: string,
+  ): Promise<{ path: string; source: 'local-disk' | 'remote-lazyload' }> {
+    const existing = await this.findExistingLocalModel(filename)
     if (existing !== null) {
       return { path: existing.path, source: 'local-disk' }
     }
-    if (this.inFlightDownload === null) {
-      this.inFlightDownload = this.downloadModelAtomically().finally(() => {
-        this.inFlightDownload = null
+    let task = this.inFlightDownloads.get(filename)
+    if (task === undefined) {
+      task = this.downloadModelAtomically(filename, remoteUrl).finally(() => {
+        this.inFlightDownloads.delete(filename)
       })
+      this.inFlightDownloads.set(filename, task)
     }
-    const downloadedPath = await this.inFlightDownload
+    const downloadedPath = await task
     return { path: downloadedPath, source: 'remote-lazyload' }
   }
 
-  private async downloadModelAtomically(): Promise<string> {
-    const destPath = NameTagHostServer.resolveCacheFilePath()
+  private async downloadModelAtomically(filename: string, remoteUrl: string): Promise<string> {
+    const destPath = NameTagHostServer.resolveCacheFilePath(filename)
     const tmpPath = destPath + '.tmp-' + process.pid + '-' + Date.now()
     await mkdir(dirname(destPath), { recursive: true })
-    const response = await fetch(FASTSAM_REMOTE_URL, { redirect: 'follow' })
+    const response = await fetch(remoteUrl, { redirect: 'follow' })
     if (!response.ok || response.body === null) {
-      throw new Error('Failed to download ' + FASTSAM_MODEL_FILENAME + ': HTTP ' + response.status)
+      throw new Error('Failed to download ' + filename + ': HTTP ' + response.status)
     }
     try {
       const writer = createWriteStream(tmpPath)
@@ -198,51 +238,53 @@ export class NameTagHostServer {
       const connection = connCtx.connection
       if (connection === undefined) return
 
-      connCtx.effect(() => connection.fetch.register({
-        path: API_MODEL_STATUS_PATH,
-        methods: ['GET'],
-        requestBody: 'buffered',
-        fetch: async (): Promise<Response> => {
-          const status = await this.getModelStatus()
-          return Response.json(status, { headers: { 'cache-control': 'no-store' } })
-        },
-      }), 'name-tag: /api model status route')
+      for (const spec of NameTagHostServer.STATIC_MODELS) {
+        connCtx.effect(() => connection.fetch.register({
+          path: spec.statusPath,
+          methods: ['GET'],
+          requestBody: 'buffered',
+          fetch: async (): Promise<Response> => {
+            const status = await this.getModelStatus(spec.filename, spec.remoteUrl)
+            return Response.json(status, { headers: { 'cache-control': 'no-store' } })
+          },
+        }), 'name-tag: /api ' + spec.label + ' status route')
 
-      connCtx.effect(() => connection.fetch.register({
-        path: API_MODEL_PATH,
-        methods: ['GET', 'HEAD'],
-        requestBody: 'buffered',
-        fetch: async (request: Request): Promise<Response> => {
-          if (request.method === 'HEAD') {
-            const existing = await this.findExistingLocalModel()
-            if (existing === null) return new Response(null, { status: 404 })
-            return new Response(null, {
-              status: 200,
-              headers: {
-                'content-type': 'application/octet-stream',
-                'content-length': String(existing.sizeBytes),
-                'x-nametag-model-source': 'local-disk',
-              },
-            })
-          }
-          try {
-            const { path: modelPath, source } = await this.ensureModelOnDisk()
-            const sizeBytes = await NameTagHostServer.statIfExists(modelPath)
-            if (sizeBytes === null) {
-              return Response.json({ error: 'Cached model file is empty or unreadable.' }, { status: 500 })
+        connCtx.effect(() => connection.fetch.register({
+          path: spec.modelPath,
+          methods: ['GET', 'HEAD'],
+          requestBody: 'buffered',
+          fetch: async (request: Request): Promise<Response> => {
+            if (request.method === 'HEAD') {
+              const existing = await this.findExistingLocalModel(spec.filename)
+              if (existing === null) return new Response(null, { status: 404 })
+              return new Response(null, {
+                status: 200,
+                headers: {
+                  'content-type': 'application/octet-stream',
+                  'content-length': String(existing.sizeBytes),
+                  'x-nametag-model-source': 'local-disk',
+                },
+              })
             }
-            return NameTagHostServer.createFileResponse(modelPath, sizeBytes, {
-              'x-nametag-model-source': source,
-              'cache-control': 'no-store',
-            })
-          } catch (error: unknown) {
-            return Response.json(
-              { error: error instanceof Error ? error.message : String(error) },
-              { status: 502, headers: { 'cache-control': 'no-store' } },
-            )
-          }
-        },
-      }), 'name-tag: /api model lazy-load route')
+            try {
+              const { path: modelPath, source } = await this.ensureModelOnDisk(spec.filename, spec.remoteUrl)
+              const sizeBytes = await NameTagHostServer.statIfExists(modelPath)
+              if (sizeBytes === null) {
+                return Response.json({ error: 'Cached model file is empty or unreadable.' }, { status: 500 })
+              }
+              return NameTagHostServer.createFileResponse(modelPath, sizeBytes, {
+                'x-nametag-model-source': source,
+                'cache-control': 'no-store',
+              })
+            } catch (error: unknown) {
+              return Response.json(
+                { error: error instanceof Error ? error.message : String(error) },
+                { status: 502, headers: { 'cache-control': 'no-store' } },
+              )
+            }
+          },
+        }), 'name-tag: /api ' + spec.label + ' lazy-load route')
+      }
 
       const ortDistDir = NameTagHostServer.resolveOrtDistDir()
       if (ortDistDir !== null) {

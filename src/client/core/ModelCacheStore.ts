@@ -24,9 +24,22 @@ export class ModelCacheStore {
   private static readonly DB_VERSION = 1
   private static readonly STORE_NAME = 'models'
   private readonly modelKey: string
+  private readonly apiModelPath: string
+  private readonly apiStatusPath: string
+  private readonly fallbackTotalBytes: number
 
-  public constructor(modelKey = FASTSAM_MODEL_FILENAME) {
+  public constructor(
+    modelKey = FASTSAM_MODEL_FILENAME,
+    options?: {
+      readonly apiModelPath?: string
+      readonly apiStatusPath?: string
+      readonly fallbackTotalBytes?: number
+    },
+  ) {
     this.modelKey = modelKey
+    this.apiModelPath = options?.apiModelPath ?? API_MODEL_PATH
+    this.apiStatusPath = options?.apiStatusPath ?? API_MODEL_STATUS_PATH
+    this.fallbackTotalBytes = options?.fallbackTotalBytes ?? 47_251_206
   }
 
   private static getCarrierFetch(): (input: string, init?: RequestInit) => Promise<Response> {
@@ -130,9 +143,10 @@ export class ModelCacheStore {
     let hostStatus: ModelStatusResponse | null = null
     try {
       const doFetch = ModelCacheStore.getCarrierFetch()
-      const res = await doFetch(API_MODEL_STATUS_PATH, { method: 'GET' })
+      const res = await doFetch(this.apiStatusPath, { method: 'GET' })
       if (res.ok) {
-        hostStatus = (await res.json()) as ModelStatusResponse
+        const txt = await res.text()
+        hostStatus = JSON.parse(txt) as ModelStatusResponse
       }
     } catch {
       // Ignore transient host status errors.
@@ -153,21 +167,28 @@ export class ModelCacheStore {
     }
 
     const doFetch = ModelCacheStore.getCarrierFetch()
-    const response = await doFetch(API_MODEL_PATH, { method: 'GET' })
+    const response = await doFetch(this.apiModelPath, { method: 'GET' })
     if (!response.ok) {
       let detail = 'HTTP ' + response.status
       try {
-        const errJson = (await response.json()) as { error?: string }
-        if (errJson.error) detail = errJson.error
+        const errText = await response.text()
+        if (errText.trim().length > 0) {
+          try {
+            const errJson = JSON.parse(errText) as { error?: string }
+            detail = errJson.error || errText.trim()
+          } catch {
+            detail = errText.trim().slice(0, 180)
+          }
+        }
       } catch {
-        // ignore non-json error body
+        // ignore unreadable error body
       }
       throw new Error(detail)
     }
 
     const headerSource = response.headers.get('x-nametag-model-source')
     const source: ModelLoadSource = headerSource === 'local-disk' ? 'local-disk' : 'remote-lazyload'
-    const totalBytes = Number(response.headers.get('content-length') ?? '0') || 47_251_206
+    const totalBytes = Number(response.headers.get('content-length') ?? '0') || this.fallbackTotalBytes
 
     let buffer: ArrayBuffer
     if (response.body !== null) {

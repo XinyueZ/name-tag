@@ -92,6 +92,7 @@ export class PocketCaptureManager {
           y1: bestLive.y1,
           x2: bestLive.x2,
           y2: bestLive.y2,
+          distanceMeters: bestLive.distanceMeters ?? det.distanceMeters,
         })
       }
     }

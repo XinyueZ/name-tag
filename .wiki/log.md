@@ -280,3 +280,9 @@ Chronological append-only log of project milestones, ingests, builds, and lint c
 - Restricted `PocketCaptureManager.suppressOverlappingDetections()` to strict same-label-only (per-class) NMS (`if (!sameTarget) continue`) so overlapping/nested distinct labels (`papa` + `glass`) never suppress each other at any IoU threshold.
 - Added `CanvasOverlayRenderer.formatRecognizedLabel()` (`src/client/components/CameraViewport.tsx`) to render `title` + 3-decimal rounded similarity (e.g., `glass 0.912`) on recognized CV bounding box tags independently of the segmentation `Prob. Tags` switch.
 - Updated `T.js`, `README.md`, and unit tests (`21/21` passing).
+
+## [2026-12-07] milestone | Add Distance Control card (DepthPro2-S ONNX) overriding all scope filters
+- Added stateless read-only host mirror routes `/api/name-tag/depth-model` and `/api/name-tag/depth-model/status` in `src/index.ts` and shared constants in `src/invariant.ts`, reusing parameterized `ModelCacheStore` for 3-tier local-first caching + manual `.onnx` import.
+- Added `OrtExecutionMutex`, `DepthPro2InferenceEngine`, and `DistanceFilter` (`src/client/core/`) to run DepthPro2-S FP16 (`384×672` / auto-detected `480×640`) on WebGPU/WASM safely alongside FastSAM-s, computing per-mask median depth in meters and dropping far segments BEFORE `All` / `Human Face` / custom scope filtering.
+- Added atomic `DistanceControlCard.tsx` mounted directly above `GranularityCard` with `0.2m ~ 10.0m (∞)` slider (default middle `5.0m`, persisted in `PreferencesStore`), 5s/60s non-dismissible warm amber Tips bubble (`CameraTipsScheduler`), optional Turbo depth heatmap overlay toggle on `CameraViewport`, and metric distance suffix (`· 0.62m`) on recognized CV BBox tags.
+- Updated `T.js` (166 EN/ZH keys, 0 unused), `S.js`, `README.md`, unit tests (`22/22` passing), and `.wiki/` (`raw/017`).

@@ -200,6 +200,7 @@ export class ObjectCropTracker {
           colorIndex: track.box.colorIndex,
           recognizedAt: track.matchedAtMs,
           similarity: track.matchedSimilarity,
+          distanceMeters: track.box.distanceMeters,
         })
       }
     }

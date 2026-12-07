@@ -153,13 +153,19 @@ We evaluated and prototyped running a dedicated client-side multimodal decision/
 - **`Match Candidates Top-K` Slider**: Placed directly beneath `Recognition Dedup IoU` (`Top 1 ~ Top 500`, **default `Top 30`**, persisted in `localStorage` with a **`Default`** reset button). When filtering a non-`All` scope, `BrowserTargetVectorRepository.searchMatches` returns up to Top-K distinct database targets above `matchThreshold`, and `SemanticScopeFilter.selectScopedMatch` picks the best scope-matching target within a `0.08` competitive margin of Top-1 (solving Top-1 shadowing such as `glass` shadowing `papa` while preventing pure glasses crops from being mislabeled `papa`).
 - **`Client-Side Local Storage & Caches` (Collapsible, default closed)**: Expands to display the browser vector DB (`IndexedDB dsh-name-tag-vectors` + target/vector counts), `localStorage` preferences key, browser model caches, and the optional read-only Host model mirror path.
 
-#### D. Right Pane — Card 2: `"Granularity" Real-Time Control Panel` (`GranularityCard`)
+#### D. Right Pane — Card 2: `Distance Control` (`DistanceControlCard`)
+- Mounted directly above the Granularity card and powered by client-side **DepthPro2-S ONNX (FP16)** (`onnxruntime-web` WebGPU/WASM, serialized with `FastSAM-s` via `OrtExecutionMutex`, 3-tier local-first cache + manual `Load Depth .onnx` import; note Apple DepthPro2 weights are non-commercial research use only).
+- **`Max Retained Distance` Slider**: `0.2 m ~ 10.0 m` (**default middle value `5.0 m`**, rightmost `10.0 m` = `∞ Unlimited`, persisted in `localStorage` with a `Default` reset button). **Overrides `All`, `Human Face`, `glass`, and all custom scope filters**: any SAM segment whose median metric depth exceeds the cutoff is immediately dropped before rendering, semantic filtering, or Pocket matching.
+- **Timed Non-Dismissible Tips Bubble**: Pops up for 5s on every camera start and repeats every 60s (identical to the dropdown Tips bubble) to remind users when distance filtering is active.
+- **`Depth Overlay` Switch & Live Stats**: Session-only toggle (default `OFF`) overlaying a translucent Turbo depth heatmap on `CameraViewport`, live `Within Range` / `Filtered Far` / `Depth Infer` stats, plus metric distance appended to recognized CV BBox tags (e.g., `glass 0.912 · 0.62m`).
+
+#### E. Right Pane — Card 3: `"Granularity" Real-Time Control Panel` (`GranularityCard`)
 - **Header Actions**: **`Prob. Tags`** switch (session-only, default `OFF`, toggles `#idx · score` pills on camera overlay), **`Save`** button (saves current parameters as a preset), and **Collapse Chevron** (persisted).
 - **Quick Presets + Saved Dropdown**: `Coarse (Whole)` / `Balanced` / `Fine (Parts)` chips, plus a conditional **Saved Presets Dropdown** (hidden when empty; each item supports inline text editing without changing selection state, a green/gray **Check (`✓`)** button to apply, and an instant **`×`** delete button).
 - **Sliders**: `Master Granularity (0..100)`, `Containment Threshold τ_nest (0..1)`, `Min Relative Area (0%..100%)`, and `Objectness Confidence (0%..100%)`.
 - **`Show suppressed sub-part masks` Switch** + **5 Live Stats** (`Kept Masks`, `Suppressed`, `Filter Time`, `Inference`, `Detect FPS`).
 
-#### E. Modals & Floating Pocket
+#### F. Modals & Floating Pocket
 - **`Target Tagging` Modal (`TargetTagModal`)**: Left **2×3** transparent cutout + augmentations grid; right required **`Title *`** & **`Description *`** inputs + **`Save`** button.
 - **`Vector Database Contents` Modal (`VectorDbModal`)**: 5-column FAISS inspector with draggable right borders on `title` & `description` and clickable `timestamp` sort.
 - **`Pocket` Floating Window (`PocketFloatingWindow`)**: High-contrast draggable narrow floating strip stacking matched raw camera crops (keeping camera background) + matched database `title` top-to-bottom.
@@ -298,7 +304,13 @@ pnpm dsh web
 - **「匹配候选 Top-K」滑块**：位于「识别框去重 IoU 阈值」正下方（范围 `Top 1 ~ Top 500`，**默认 `Top 30`**，持久化于 `localStorage` 并配有 **「默认」** 快捷重置按钮）。在非「所有」筛选模式下，向量库返回前 K 个达标不同目标，由 `SemanticScopeFilter.selectScopedMatch` 在距总 Top-1 不超过 `0.08` 竞争间隔的候选中择优匹配当前筛选目标，避免目标被其他高分局部物体（如 `glass` 遮挡 `papa`）遮蔽。
 - **「客户端本地存储与缓存位置」折叠子块（默认关闭）**：点击可展开查看浏览器向量库（`IndexedDB dsh-name-tag-vectors` 及目标/向量数统计）、`localStorage` 偏好键名、浏览器模型缓存，以及宿主机只读公共模型镜像路径（无任何用户数据）。
 
-#### D. 右侧功能区 — 第二张卡：「“颗粒度”实时调控面板」（`GranularityCard`）
+#### D. 右侧功能区 — 第二张卡：「距离控制」（`DistanceControlCard`）
+- 位于「颗粒度」卡片正上方，由浏览器端侧 **DepthPro2-S ONNX（FP16）** 驱动（`onnxruntime-web` WebGPU/WASM，经 `OrtExecutionMutex` 与 `FastSAM-s` 安全串行，支持三级本地优先缓存与手动「导入深度 .onnx」；注：Apple DepthPro2 权重仅限非商业科研使用）。
+- **「最大保留距离」滑块**：范围 `0.2 m ~ 10.0 m`（**默认中间值 `5.0 m`**，最右 `10.0 m` 代表 `∞ 不限制`，持久化于 `localStorage` 并配有「默认」重置按钮）。**凌驾于「所有 / 人脸 / 自定义」全部筛选器之上**：任何中位深度超过该米数的 SAM 分割块都会在进入语义筛选、画布渲染和「口袋」之前被直接滤除。
+- **定时不可关闭 Tips 气泡**：与左上角筛选下拉框保持一致（每次开启摄像头弹出 5 秒、之后每 1 分钟重弹 5 秒、不可主动关闭），持续提醒当前距离过滤生效状态。
+- **「深度叠加」开关与实时统计**：会话级开关（默认关闭）用于在摄像头画面叠加半透明 Turbo 伪彩色深度热力图，同时展示「距离内保留 / 超距已滤除 / 深度耗时」，并在识别出的经典 CV 边界框标签上附注真实距离（例如 `glass 0.912 · 0.62m`）。
+
+#### E. 右侧功能区 — 第三张卡：「“颗粒度”实时调控面板」（`GranularityCard`）
 - **卡片右上角操作区**（从左到右）：
   - **「概率标签」Switch**：会话级临时开关（默认关闭、不随预设保存），控制是否在摄像头分割块上显示 `#编号 · 置信度` 标签。
   - **「保存」按钮**：将当前滑块参数保存为一条自定义预设。
@@ -309,7 +321,7 @@ pnpm dsh web
 - **四组调控滑块**：`综合颗粒度 (0 ~ 100)`、`嵌套包含阈值 τ_nest (0 ~ 1)`、`最小相对面积占比 (0% ~ 100%)`、`置信度阈值 Objectness (0% ~ 100%)`。
 - **「显示被抑制的子部件掩码」开关** + **5 项实时统计指标**（保留分割数、已抑制子块、过滤耗时、推理耗时、实时帧率）。
 
-#### E. 弹窗与浮动口袋
+#### F. 弹窗与浮动口袋
 - **「目标标记」模态框（`TargetTagModal`）**：左栏 **2×3** 透明背景原图与 5 项增强预览，右栏必填 **「标题 *」** 与 **「介绍 *」** 输入框，点 **「保存」** 编码入库。
 - **「向量数据库内容」模态框（`VectorDbModal`）**：5 列展示 FAISS 索引与元数据，支持拖拽 `title` / `description` 右边界调宽与点击 `timestamp` 排序。
 - **「口袋」浮动窗口（`PocketFloatingWindow`）**：高对比度主色顶栏、可全屏拖动的窄条浮动窗，从上到下展示命中物件的原始摄像头截图（保留背景）及下方对应的数据库 `title`。

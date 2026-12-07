@@ -8,11 +8,20 @@ export const LOCALE_NS = 'name.tag'
 
 export const API_MODEL_PATH = '/api/name-tag/model'
 export const API_MODEL_STATUS_PATH = '/api/name-tag/model/status'
+export const API_DEPTH_MODEL_PATH = '/api/name-tag/depth-model'
+export const API_DEPTH_MODEL_STATUS_PATH = '/api/name-tag/depth-model/status'
 export const API_ORT_PREFIX = '/api/name-tag/ort/'
 
 export const FASTSAM_MODEL_FILENAME = 'FastSAM-s.onnx'
 export const FASTSAM_REMOTE_URL =
   'https://huggingface.co/SpatialHub/fastsam-onnx/resolve/main/FastSAM-s.onnx'
+export const DEPTH_MODEL_FILENAME = 'depthpro2-s-fp16.onnx'
+export const DEPTH_MODEL_REMOTE_URL =
+  'https://huggingface.co/christianengel/DepthPro2-S-ONNX/resolve/main/onnx/384x672/model_fp16.onnx'
+export const MIN_DISTANCE_METERS = 0.2
+export const MAX_DISTANCE_UNLIMITED_METERS = 10.0
+export const DEFAULT_MAX_DISTANCE_METERS = 5.0
+export const DEFAULT_CAMERA_HFOV_DEG = 65.6
 export const EMBEDDING_MODEL_ID = 'onnx-community/embeddinggemma-2-ONNX'
 export const EMBEDDING_DIM = 768
 export const DEFAULT_MATCH_THRESHOLD = 0.78
@@ -72,6 +81,8 @@ export interface NameTagPreferences {
   readonly matchThreshold?: number
   readonly recognitionIouThreshold?: number
   readonly matchTopK?: number
+  readonly maxDistanceMeters?: number
+  readonly distanceCardCollapsed?: boolean
 }
 
 export interface BoundingBox {
@@ -89,6 +100,7 @@ export interface BoundingBox {
   readonly maskArea?: number
   readonly anchorX?: number
   readonly anchorY?: number
+  readonly distanceMeters?: number
 }
 
 export interface GranularityFilterResult {
@@ -171,6 +183,7 @@ export interface RecognizedDetection {
   readonly colorIndex: number
   readonly recognizedAt: number
   readonly similarity?: number
+  readonly distanceMeters?: number
 }
 
 export interface VectorSearchResponse {

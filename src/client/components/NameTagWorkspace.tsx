@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_MATCH_THRESHOLD, DEFAULT_MATCH_TOP_K, DEFAULT_RECOGNITION_IOU_THRESHOLD, DEFAULT_SCOPE_CONFIDENCE_THRESHOLD, type BoundingBox, type GranularityFilterResult, type GranularityParams, type ModelStatusResponse, type RecognizedDetection, type VectorTableRow } from '../../invariant'
+import { API_DEPTH_MODEL_PATH, API_DEPTH_MODEL_STATUS_PATH, DEFAULT_MATCH_THRESHOLD, DEFAULT_MATCH_TOP_K, DEFAULT_MAX_DISTANCE_METERS, DEFAULT_RECOGNITION_IOU_THRESHOLD, DEFAULT_SCOPE_CONFIDENCE_THRESHOLD, DEPTH_MODEL_FILENAME, type BoundingBox, type GranularityFilterResult, type GranularityParams, type ModelStatusResponse, type RecognizedDetection, type VectorTableRow } from '../../invariant'
 import { CameraController, type CameraDeviceOption } from '../core/CameraController'
 import { CutoutAugmenter, type CutoutPreviewItem } from '../core/CutoutAugmenter'
 import { FastSamInferenceEngine, type ExecutionProviderKind } from '../core/FastSamInferenceEngine'
@@ -15,8 +15,11 @@ import { CameraScopeCollection, type CameraScopeAddStatus } from '../core/Camera
 import { GranularitySettings, SavedPresetItem } from '../core/SavedPresetModels'
 import { ThemeService } from '../core/ThemeService'
 import { SemanticScopeFilter } from '../core/SemanticScopeFilter'
+import { DepthPro2InferenceEngine, type DepthMapFrame } from '../core/DepthPro2InferenceEngine'
+import { DistanceFilter } from '../core/DistanceFilter'
 import { CameraControlStrip } from './CameraControlStrip'
 import { CameraViewport } from './CameraViewport'
+import { DistanceControlCard, type DepthModelPhase } from './DistanceControlCard'
 import { GranularityCard } from './GranularityCard'
 import { SplitPaneDivider, SplitPaneGeometry } from './SplitPaneDivider'
 import { TargetTagModal } from './TargetTagModal'
@@ -37,7 +40,10 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
 
   const cameraRef = useRef<CameraController | null>(null)
   const cacheStoreRef = useRef<ModelCacheStore | null>(null)
+  const depthCacheStoreRef = useRef<ModelCacheStore | null>(null)
   const engineRef = useRef<FastSamInferenceEngine | null>(null)
+  const depthEngineRef = useRef<DepthPro2InferenceEngine | null>(null)
+  const depthLoadPromiseRef = useRef<Promise<boolean> | null>(null)
   const prefStoreRef = useRef<PreferencesStore | null>(null)
   const embedEngineRef = useRef<Gemma2EmbeddingEngine | null>(null)
   const embedLangChainRef = useRef<Gemma2LangChainEmbeddings | null>(null)
@@ -50,7 +56,15 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
 
   if (cameraRef.current === null) cameraRef.current = new CameraController()
   if (cacheStoreRef.current === null) cacheStoreRef.current = new ModelCacheStore()
+  if (depthCacheStoreRef.current === null) {
+    depthCacheStoreRef.current = new ModelCacheStore(DEPTH_MODEL_FILENAME, {
+      apiModelPath: API_DEPTH_MODEL_PATH,
+      apiStatusPath: API_DEPTH_MODEL_STATUS_PATH,
+      fallbackTotalBytes: 52_500_000,
+    })
+  }
   if (engineRef.current === null) engineRef.current = new FastSamInferenceEngine()
+  if (depthEngineRef.current === null) depthEngineRef.current = new DepthPro2InferenceEngine()
   if (prefStoreRef.current === null) prefStoreRef.current = new PreferencesStore()
   if (embedEngineRef.current === null) {
     embedEngineRef.current = new Gemma2EmbeddingEngine()
@@ -86,6 +100,16 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
   const [modelSource, setModelSource] = useState<ModelLoadSource>('indexeddb')
   const [activeEp, setActiveEp] = useState<ExecutionProviderKind>('wasm')
   const [modelError, setModelError] = useState<string>('')
+  const [hasLocalDepthModel, setHasLocalDepthModel] = useState<boolean>(true)
+  const [hostDepthStorageStatus, setHostDepthStorageStatus] = useState<ModelStatusResponse | null>(null)
+  const [depthPhase, setDepthPhase] = useState<DepthModelPhase>('idle')
+  const [depthDownloadPct, setDepthDownloadPct] = useState<number>(0)
+  const [depthDownloadBytes, setDepthDownloadBytes] = useState<{ readonly loaded: number; readonly total: number }>({ loaded: 0, total: 0 })
+  const [depthModelSource, setDepthModelSource] = useState<ModelLoadSource>('indexeddb')
+  const [depthActiveEp, setDepthActiveEp] = useState<ExecutionProviderKind>('wasm')
+  const [depthModelError, setDepthModelError] = useState<string>('')
+  const [depthFrame, setDepthFrame] = useState<DepthMapFrame | null>(null)
+  const [showDepthOverlay, setShowDepthOverlay] = useState<boolean>(false)
   const [embedPhase, setEmbedPhase] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [embedPct, setEmbedPct] = useState<number>(0)
   const [embedEp, setEmbedEp] = useState<'webgpu' | 'wasm'>('wasm')
@@ -130,6 +154,12 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
   const [matchTopK, setMatchTopK] = useState<number>(() => {
     return prefStoreRef.current?.loadLocal()?.matchTopK ?? DEFAULT_MATCH_TOP_K
   })
+  const [maxDistanceMeters, setMaxDistanceMeters] = useState<number>(() => {
+    return prefStoreRef.current?.loadLocal()?.maxDistanceMeters ?? DEFAULT_MAX_DISTANCE_METERS
+  })
+  const [distanceCardCollapsed, setDistanceCardCollapsed] = useState<boolean>(() => {
+    return prefStoreRef.current?.loadLocal()?.distanceCardCollapsed ?? false
+  })
   const [pocketItems, setPocketItems] = useState<readonly PocketItem[]>([])
   const [pocketOpen, setPocketOpen] = useState<boolean>(false)
   const [matchError, setMatchError] = useState<string | null>(null)
@@ -170,6 +200,13 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       setHasLocalModel(res.hasLocalModel)
       if (res.hostStatus !== null) {
         setHostStorageStatus(res.hostStatus)
+      }
+    })
+    void depthCacheStoreRef.current?.checkLocalAvailability().then((res) => {
+      if (!active) return
+      setHasLocalDepthModel(res.hasLocalModel)
+      if (res.hostStatus !== null) {
+        setHostDepthStorageStatus(res.hostStatus)
       }
     })
     void vectorRepoRef.current?.getStats().then((stats) => {
@@ -254,6 +291,69 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     return task
   }, [])
 
+  const ensureDepthReady = useCallback(async (): Promise<boolean> => {
+    const depthEngine = depthEngineRef.current
+    const depthCache = depthCacheStoreRef.current
+    if (!depthEngine || !depthCache) return false
+    if (depthEngine.isReady()) return true
+    if (depthLoadPromiseRef.current !== null) return depthLoadPromiseRef.current
+
+    const task = (async (): Promise<boolean> => {
+      try {
+        setDepthModelError('')
+        setDepthPhase('checking')
+        const cached = await depthCache.getFromIndexedDb()
+        let artifact: { buffer: ArrayBuffer; source: ModelLoadSource }
+        if (cached !== null) {
+          artifact = { buffer: cached, source: 'indexeddb' }
+        } else {
+          setDepthPhase('downloading')
+          setDepthDownloadPct(0)
+          artifact = await depthCache.loadLazy((loaded, total) => {
+            const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0
+            setDepthDownloadPct(pct)
+            setDepthDownloadBytes({ loaded, total })
+          })
+        }
+        setHasLocalDepthModel(true)
+        setDepthModelSource(artifact.source)
+        setDepthPhase('initializing')
+        const ep = await depthEngine.initialize(artifact.buffer)
+        setDepthActiveEp(ep)
+        setDepthPhase('ready')
+        return true
+      } catch (err: unknown) {
+        setDepthModelError(err instanceof Error ? err.message : String(err))
+        setDepthPhase('error')
+        return false
+      } finally {
+        depthLoadPromiseRef.current = null
+      }
+    })()
+
+    depthLoadPromiseRef.current = task
+    return task
+  }, [])
+
+  const handleUploadDepthOnnx = useCallback(async (file: File) => {
+    const depthEngine = depthEngineRef.current
+    const depthCache = depthCacheStoreRef.current
+    if (!depthEngine || !depthCache) return
+    try {
+      setDepthModelError('')
+      setDepthPhase('initializing')
+      const artifact = await depthCache.loadFromLocalFile(file)
+      setHasLocalDepthModel(true)
+      setDepthModelSource(artifact.source)
+      const ep = await depthEngine.initialize(artifact.buffer)
+      setDepthActiveEp(ep)
+      setDepthPhase('ready')
+    } catch (err: unknown) {
+      setDepthModelError(err instanceof Error ? err.message : String(err))
+      setDepthPhase('error')
+    }
+  }, [])
+
 
   const handleUploadLocalOnnx = useCallback(async (file: File) => {
     const engine = engineRef.current
@@ -282,7 +382,9 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     setScopeProtoReady(false)
     setRecognizedDetections([])
     await cacheStoreRef.current?.clearIndexedDb()
+    await depthCacheStoreRef.current?.clearIndexedDb()
     await engineRef.current?.dispose()
+    await depthEngineRef.current?.dispose()
     await Gemma2EmbeddingEngine.clearBrowserCache()
     await embedEngineRef.current?.dispose()
     prefStoreRef.current?.clearLocal()
@@ -290,6 +392,11 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     setDbRows([])
     setMatchError(null)
     setModelPhase('idle')
+    setDepthPhase('idle')
+    setDepthDownloadPct(0)
+    setDepthModelError('')
+    setDepthFrame(null)
+    setShowDepthOverlay(false)
     setEmbedPhase('idle')
     setEmbedPct(0)
     setEmbedError('')
@@ -302,6 +409,8 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     setScopeConfidenceThreshold(DEFAULT_SCOPE_CONFIDENCE_THRESHOLD)
     setGranularity(GranularityFilter.fromPreset('coarse', false))
     setGranularityCollapsed(false)
+    setMaxDistanceMeters(DEFAULT_MAX_DISTANCE_METERS)
+    setDistanceCardCollapsed(false)
     setMatchThreshold(DEFAULT_MATCH_THRESHOLD)
     setRecognitionIouThreshold(DEFAULT_RECOGNITION_IOU_THRESHOLD)
     setMatchTopK(DEFAULT_MATCH_TOP_K)
@@ -313,6 +422,13 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       setHasLocalModel(avail.hasLocalModel)
       if (avail.hostStatus !== null) {
         setHostStorageStatus(avail.hostStatus)
+      }
+    }
+    const depthAvail = await depthCacheStoreRef.current?.checkLocalAvailability()
+    if (depthAvail) {
+      setHasLocalDepthModel(depthAvail.hasLocalModel)
+      if (depthAvail.hostStatus !== null) {
+        setHostDepthStorageStatus(depthAvail.hostStatus)
       }
     }
   }, [])
@@ -331,8 +447,8 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       }
       setResolution({ w: video.videoWidth, h: video.videoHeight })
       setCameraActive(true)
-      void ensureModelReady()
       void ensureEmbeddingReady()
+      void ensureModelReady().finally(() => { void ensureDepthReady() })
     } catch (err: unknown) {
       setCameraActive(false)
       setCameraError(
@@ -341,7 +457,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
         }),
       )
     }
-  }, [ensureEmbeddingReady, ensureModelReady, locale])
+  }, [ensureDepthReady, ensureEmbeddingReady, ensureModelReady, locale])
 
   const stopCamera = useCallback(() => {
     cameraRef.current?.stop(videoRef.current)
@@ -350,6 +466,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     setScopeProtoReady(false)
     setCameraActive(false)
     setRawBoxes([])
+    setDepthFrame(null)
     setRecognizedDetections([])
     setFps(0)
     setInferMs(0)
@@ -423,13 +540,49 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     const camera = cameraRef.current
     const video = videoRef.current
     const engine = engineRef.current
+    const depthEngine = depthEngineRef.current
     const embedEngine = embedEngineRef.current
     return () => {
       camera?.stop(video)
       void engine?.dispose()
+      void depthEngine?.dispose()
       void embedEngine?.dispose()
     }
   }, [])
+
+  // Throttled DepthPro2-S inference loop (~4 FPS), serialized with FastSAM-s via OrtExecutionMutex
+  useEffect(() => {
+    if (!cameraActive || depthPhase !== 'ready' || tagModalItems !== null || dbModalOpen) return
+    let cancelled = false
+    let timerId: number | null = null
+
+    const stepDepth = async (): Promise<void> => {
+      if (cancelled) return
+      const video = videoRef.current
+      const depthEngine = depthEngineRef.current
+      if (video && depthEngine && depthEngine.isReady() && video.readyState >= 2 && video.videoWidth > 0) {
+        try {
+          const frame = await depthEngine.estimateFrame(video)
+          if (!cancelled) {
+            setDepthFrame(frame)
+          }
+        } catch {
+          // Keep depth stream alive across transient frame errors
+        }
+      }
+      if (!cancelled) {
+        timerId = window.setTimeout(() => {
+          void stepDepth()
+        }, 220)
+      }
+    }
+
+    void stepDepth()
+    return () => {
+      cancelled = true
+      if (timerId !== null) window.clearTimeout(timerId)
+    }
+  }, [cameraActive, dbModalOpen, depthPhase, tagModalItems])
 
   const selectedScope = useMemo(() => {
     return scopeCollection.getSelectedItem({
@@ -518,12 +671,17 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     return GranularityFilter.filterBoxes(rawBoxes, fw, fh, granularity)
   }, [rawBoxes, resolution.w, resolution.h, granularity])
 
-  granularityKeptRef.current = granularityResult.kept
+  // Layer 2 (Overrides ALL scope filters: All / Human Face / glass / custom): DepthPro2-S distance filter
+  const distanceFilterResult = useMemo(() => {
+    return DistanceFilter.filterBoxes(granularityResult.kept, depthFrame, maxDistanceMeters)
+  }, [granularityResult.kept, depthFrame, maxDistanceMeters])
+
+  granularityKeptRef.current = distanceFilterResult.kept
   scopeConfidenceThresholdRef.current = scopeConfidenceThreshold
   matchThresholdRef.current = matchThreshold
   matchTopKRef.current = matchTopK
 
-  // Layer 2 (Top): Update SemanticScopeFilter track state on every FastSAM-s frame when non-'All'
+  // Layer 3 (Top): Update SemanticScopeFilter strictly on distance-filtered segments when non-'All'
   useEffect(() => {
     if (selectedScope.isAll) return
     const semanticFilter = semanticFilterRef.current
@@ -533,7 +691,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     const video = videoRef.current
     const fw = resolution.w > 0 ? resolution.w : 1280
     const fh = resolution.h > 0 ? resolution.h : 720
-    if (granularityResult.kept.length === 0) {
+    if (distanceFilterResult.kept.length === 0) {
       semanticFilter.updateFrame(null, [], fw, fh, Date.now())
       setRecognizedDetections([])
       setScopeTick((t) => t + 1)
@@ -544,16 +702,16 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       : null
     semanticFilter.updateFrame(
       frameCanvas,
-      granularityResult.kept,
+      distanceFilterResult.kept,
       frameCanvas ? frameCanvas.width : fw,
       frameCanvas ? frameCanvas.height : fh,
       Date.now(),
     )
     setRecognizedDetections(
-      semanticFilter.getRecognizedDetections(granularityResult.kept, scopeConfidenceThresholdRef.current),
+      semanticFilter.getRecognizedDetections(distanceFilterResult.kept, scopeConfidenceThresholdRef.current),
     )
     setScopeTick((t) => t + 1)
-  }, [cameraActive, dbModalOpen, granularityResult, modelPhase, resolution.h, resolution.w, selectedScope.isAll, tagModalItems])
+  }, [cameraActive, dbModalOpen, distanceFilterResult, modelPhase, resolution.h, resolution.w, selectedScope.isAll, tagModalItems])
 
   // Layer 2 Async Embedding Loop (One Vector, Two Uses: scope filter + Pocket matching)
   useEffect(() => {
@@ -682,10 +840,14 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
 
   const effectiveFilterResult: GranularityFilterResult = useMemo(() => {
     if (selectedScope.isAll) {
-      return granularityResult
+      return {
+        kept: distanceFilterResult.kept,
+        suppressed: granularityResult.suppressed,
+        durationMs: granularityResult.durationMs,
+      }
     }
     const scopedKept = semanticFilterRef.current?.getFilteredBoxes(
-      granularityResult.kept,
+      distanceFilterResult.kept,
       scopeConfidenceThreshold,
     ) ?? []
     return {
@@ -693,7 +855,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       suppressed: [],
       durationMs: granularityResult.durationMs,
     }
-  }, [granularityResult, scopeConfidenceThreshold, selectedScope.isAll, scopeTick])
+  }, [distanceFilterResult.kept, granularityResult.durationMs, granularityResult.suppressed, scopeConfidenceThreshold, selectedScope.isAll, scopeTick])
 
   keptRef.current = effectiveFilterResult.kept
 
@@ -702,7 +864,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     return PocketCaptureManager.suppressOverlappingDetections(snapped, recognitionIouThreshold)
   }, [recognizedDetections, effectiveFilterResult.kept, recognitionIouThreshold])
 
-  // 'All' mode: 100% original ObjectCropTracker flow
+  // 'All' mode: ObjectCropTracker fed strictly by distance-filtered segments
   useEffect(() => {
     if (!selectedScope.isAll) return
     const tracker = trackerRef.current
@@ -712,7 +874,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     const video = videoRef.current
     const fw = resolution.w > 0 ? resolution.w : 1280
     const fh = resolution.h > 0 ? resolution.h : 720
-    if (granularityResult.kept.length === 0) {
+    if (distanceFilterResult.kept.length === 0) {
       tracker.updateFrame(null, [], fw, fh, Date.now())
       if (recognizedDetections.length > 0) setRecognizedDetections([])
       return
@@ -723,9 +885,9 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     }
 
     const frameCanvas = CutoutAugmenter.captureVideoFrame(video)
-    tracker.updateFrame(frameCanvas, granularityResult.kept, frameCanvas.width, frameCanvas.height, Date.now())
-    setRecognizedDetections(tracker.getRecognizedDetections(granularityResult.kept))
-  }, [cameraActive, dbModalOpen, granularityResult, modelPhase, resolution.h, resolution.w, selectedScope.isAll, tagModalItems, vectorStats.totalVectors])
+    tracker.updateFrame(frameCanvas, distanceFilterResult.kept, frameCanvas.width, frameCanvas.height, Date.now())
+    setRecognizedDetections(tracker.getRecognizedDetections(distanceFilterResult.kept))
+  }, [cameraActive, dbModalOpen, distanceFilterResult, modelPhase, resolution.h, resolution.w, selectedScope.isAll, tagModalItems, vectorStats.totalVectors])
 
   // 'All' mode: 100% original Pocket query loop
   useEffect(() => {
@@ -849,6 +1011,26 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     return locale.translate('embed.error', { message: embedError })
   }, [embedEp, embedError, embedPct, embedPhase, locale])
 
+  const depthMessage = useMemo(() => {
+    if (depthPhase === 'idle') return locale.translate('depth.idle')
+    if (depthPhase === 'checking') return locale.translate('model.checking')
+    if (depthPhase === 'downloading') {
+      const loadedMb = (depthDownloadBytes.loaded / (1024 * 1024)).toFixed(1)
+      const totalMb = (depthDownloadBytes.total / (1024 * 1024)).toFixed(1)
+      return locale.translate('model.downloading', { pct: depthDownloadPct, loaded: loadedMb, total: totalMb })
+    }
+    if (depthPhase === 'initializing') {
+      return locale.translate('model.initializing', { ep: depthActiveEp.toUpperCase() })
+    }
+    if (depthPhase === 'ready') {
+      return locale.translate('model.ready', {
+        ep: depthActiveEp.toUpperCase(),
+        source: locale.translate('model.source.' + depthModelSource),
+      })
+    }
+    return locale.translate('model.error', { message: depthModelError })
+  }, [depthActiveEp, depthDownloadBytes.loaded, depthDownloadBytes.total, depthDownloadPct, depthModelError, depthModelSource, depthPhase, locale])
+
   const scopeFilterBadge = useMemo((): string | null => {
     if (!cameraActive || selectedScope.isAll) return null
     if (embedPhase !== 'ready') {
@@ -935,6 +1117,8 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     readonly matchThreshold?: number
     readonly recognitionIouThreshold?: number
     readonly matchTopK?: number
+    readonly maxDistanceMeters?: number
+    readonly distanceCardCollapsed?: boolean
   }) => {
     prefStoreRef.current?.saveWorkspace({
       granularity: overrides.granularity ?? granularity,
@@ -945,8 +1129,10 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
       matchThreshold: overrides.matchThreshold ?? matchThreshold,
       recognitionIouThreshold: overrides.recognitionIouThreshold ?? recognitionIouThreshold,
       matchTopK: overrides.matchTopK ?? matchTopK,
+      maxDistanceMeters: overrides.maxDistanceMeters ?? maxDistanceMeters,
+      distanceCardCollapsed: overrides.distanceCardCollapsed ?? distanceCardCollapsed,
     })
-  }, [granularity, granularityCollapsed, matchThreshold, matchTopK, recognitionIouThreshold, savedPresets, scopeCollection, scopeConfidenceThreshold])
+  }, [distanceCardCollapsed, granularity, granularityCollapsed, matchThreshold, matchTopK, maxDistanceMeters, recognitionIouThreshold, savedPresets, scopeCollection, scopeConfidenceThreshold])
 
   const handleAddScope = useCallback((text: string): CameraScopeAddStatus => {
     const labels = {
@@ -1002,6 +1188,12 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
     const rounded = Math.round(nextVal)
     setMatchTopK(rounded)
     persistWorkspace({ matchTopK: rounded })
+  }, [persistWorkspace])
+
+  const handleMaxDistanceChange = useCallback((nextVal: number) => {
+    const clamped = DistanceFilter.clampDistance(nextVal)
+    setMaxDistanceMeters(clamped)
+    persistWorkspace({ maxDistanceMeters: clamped })
   }, [persistWorkspace])
 
   const fullscreenBtnLabel = locale.translate(
@@ -1063,6 +1255,8 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
             filterResult={effectiveFilterResult}
             showSuppressed={selectedScope.isAll ? granularity.showSuppressed : false}
             showProbLabels={showProbLabels}
+            depthFrame={depthFrame}
+            showDepthOverlay={showDepthOverlay}
             recognizedDetections={trackedRecognizedDetections}
             modelStatusBadge={modelMessage}
             fps={fps}
@@ -1104,6 +1298,7 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
             embedPct={embedPct}
             embedMessage={embedMessage}
             hostStorageStatus={hostStorageStatus}
+            hostDepthStorageStatus={hostDepthStorageStatus}
             vectorStats={vectorStats}
             matchThreshold={matchThreshold}
             recognitionIouThreshold={recognitionIouThreshold}
@@ -1118,10 +1313,36 @@ export function NameTagWorkspace(props: NameTagWorkspaceProps): React.JSX.Elemen
             onToggleMirror={() => setMirror((m) => !m)}
             onOpenDatabase={handleOpenDatabase}
             onSelectDevice={handleSelectDevice}
-            onPreloadModel={() => { void ensureModelReady(); void ensureEmbeddingReady() }}
+            onPreloadModel={() => { void ensureEmbeddingReady(); void ensureModelReady().finally(() => { void ensureDepthReady() }) }}
             onUploadLocalOnnx={(file) => { void handleUploadLocalOnnx(file) }}
             onClearCache={() => { void handleClearCache() }}
             onClearVectorDb={() => { void handleClearVectorDb() }}
+          />
+
+          <DistanceControlCard
+            cameraActive={cameraActive}
+            maxDistanceMeters={maxDistanceMeters}
+            collapsed={distanceCardCollapsed}
+            showDepthOverlay={showDepthOverlay}
+            hasLocalDepthModel={hasLocalDepthModel}
+            depthPhase={depthPhase}
+            depthDownloadPct={depthDownloadPct}
+            depthMessage={depthMessage}
+            keptCount={distanceFilterResult.kept.length}
+            filteredOutCount={distanceFilterResult.filteredOut.length}
+            depthInferMs={depthFrame?.inferMs ?? 0}
+            locale={locale}
+            onMaxDistanceChange={handleMaxDistanceChange}
+            onToggleCollapse={() => {
+              setDistanceCardCollapsed((prev) => {
+                const nextCollapsed = !prev
+                persistWorkspace({ distanceCardCollapsed: nextCollapsed })
+                return nextCollapsed
+              })
+            }}
+            onToggleDepthOverlay={() => setShowDepthOverlay((prev) => !prev)}
+            onPreloadDepthModel={() => { void ensureDepthReady() }}
+            onUploadDepthOnnx={(file) => { void handleUploadDepthOnnx(file) }}
           />
 
           <GranularityCard

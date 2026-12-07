@@ -284,6 +284,7 @@ test('PocketCaptureManager deduplicates by targetId and clamps floating window p
   // Classic CV recognized BBox label formats title + 3-decimal rounded probability
   const { CanvasOverlayRenderer } = clientExports
   assert.equal(CanvasOverlayRenderer.formatRecognizedLabel({ ...bigGlassesOnPapa, similarity: 0.8746 }), 'glass 0.875')
+  assert.equal(CanvasOverlayRenderer.formatRecognizedLabel({ ...bigGlassesOnPapa, similarity: 0.8746, distanceMeters: 0.624 }), 'glass 0.875 · 0.62m')
   assert.equal(CanvasOverlayRenderer.formatRecognizedLabel({ ...bigGlassesOnPapa, similarity: 0.8 }), 'glass 0.800')
   assert.equal(CanvasOverlayRenderer.formatRecognizedLabel({ ...smallInnerPapa }), 'papa')
   // Touching sibling same-target boxes (e.g. forehead touching glasses rim): higher similarity wins
@@ -500,6 +501,71 @@ test('CameraScopeCollection includes immutable All & Human Face, supports contin
   })
   assert.equal(clampedThresholds.scopeConfidenceThreshold, 1)
   assert.equal(clampedThresholds.matchThreshold, 0)
+  assert.equal(sanitized.maxDistanceMeters, 5)
+  assert.equal(sanitized.distanceCardCollapsed, false)
+  assert.equal(PreferencesStore.sanitizeMaxDistance(0.01), 0.2)
+  assert.equal(PreferencesStore.sanitizeMaxDistance(99), 10)
+})
+
+test('DistanceFilter drops far segments above maxDistanceMeters, annotates meters, and OrtExecutionMutex serializes ORT calls', async () => {
+  const clientExports = await loadBuiltClientBundle()
+  const { DepthPro2InferenceEngine, DistanceFilter, OrtExecutionMutex } = clientExports
+
+  const order = []
+  await Promise.all([
+    OrtExecutionMutex.runExclusive(async () => {
+      order.push('a1')
+      await new Promise((r) => setTimeout(r, 15))
+      order.push('a2')
+    }),
+    OrtExecutionMutex.runExclusive(async () => {
+      order.push('b1')
+      order.push('b2')
+    }),
+  ])
+  assert.deepEqual(order, ['a1', 'a2', 'b1', 'b2'])
+
+  assert.ok(DepthPro2InferenceEngine.computeFocalPx(672, 65.6) > 500)
+  const rgb = DepthPro2InferenceEngine.turboRgb(0.5)
+  assert.equal(rgb.length, 3)
+
+  const values = new Float32Array(100)
+  for (let y = 0; y < 10; y += 1) {
+    for (let x = 0; x < 10; x += 1) {
+      values[y * 10 + x] = x < 5 ? 0.8 : 3.5
+    }
+  }
+  const depthFrame = {
+    values,
+    width: 10,
+    height: 10,
+    cropX: 0,
+    cropY: 0,
+    cropW: 1000,
+    cropH: 1000,
+    frameWidth: 1000,
+    frameHeight: 1000,
+    inferMs: 28,
+    timestamp: 10_000,
+  }
+  const nearBox = { id: 'near', x1: 50, y1: 100, x2: 400, y2: 600, score: 0.9, area: 175000, colorIndex: 0 }
+  const farBox = { id: 'far', x1: 600, y1: 100, x2: 950, y2: 600, score: 0.9, area: 175000, colorIndex: 1 }
+
+  const passthrough = DistanceFilter.filterBoxes([nearBox, farBox], null, 1.5)
+  assert.equal(passthrough.active, false)
+  assert.equal(passthrough.kept.length, 2)
+
+  const strict = DistanceFilter.filterBoxes([nearBox, farBox], depthFrame, 1.5)
+  assert.equal(strict.active, true)
+  assert.deepEqual(Array.from(strict.kept, (b) => b.id), ['near'])
+  assert.equal(strict.kept[0].distanceMeters, 0.8)
+  assert.deepEqual(Array.from(strict.filteredOut, (b) => b.id), ['far'])
+  assert.equal(strict.filteredOut[0].distanceMeters, 3.5)
+
+  const unlimited = DistanceFilter.filterBoxes([nearBox, farBox], depthFrame, 10.0)
+  assert.equal(unlimited.active, false)
+  assert.equal(unlimited.kept.length, 2)
+  assert.equal(unlimited.kept[1].distanceMeters, 3.5)
 })
 
 test('SemanticScopeFilter scores contrastive text+visual prototypes, supports multi-instance tracking, and gates downstream Pocket recognition', async () => {

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as nameTagPlugin from '../lib/index.js'
-import { API_MODEL_PATH, API_MODEL_STATUS_PATH, API_ORT_PREFIX } from '../lib/invariant.js'
+import { API_DEPTH_MODEL_PATH, API_DEPTH_MODEL_STATUS_PATH, API_MODEL_PATH, API_MODEL_STATUS_PATH, API_ORT_PREFIX } from '../lib/invariant.js'
 
 test('NameTagHostServer serves only read-only ORT assets and public FastSAM-s mirror without user data routes', async () => {
   const prevHome = process.env.DSH_HOME
@@ -62,6 +62,18 @@ test('NameTagHostServer serves only read-only ORT assets and public FastSAM-s mi
     const wasmRes = await ortWasmRoute.fetch(new Request('http://localhost' + API_ORT_PREFIX + 'ort-wasm-simd-threaded.jsep.wasm'))
     assert.equal(wasmRes.status, 200)
     assert.equal(wasmRes.headers.get('content-type'), 'application/wasm')
+
+    const depthStatusRoute = routes.get(API_DEPTH_MODEL_STATUS_PATH)
+    const depthModelRoute = routes.get(API_DEPTH_MODEL_PATH)
+    assert.ok(depthStatusRoute, 'depth model status route should be registered')
+    assert.ok(depthModelRoute, 'depth model lazy-load route should be registered')
+    const dst1 = await (await depthStatusRoute.fetch(new Request('http://localhost' + API_DEPTH_MODEL_STATUS_PATH))).json()
+    assert.equal(dst1.exists, false)
+    await writeFile(join(cacheDir, 'depthpro2-s-fp16.onnx'), Buffer.from('fake-depth-onnx'))
+    const dGet = await depthModelRoute.fetch(new Request('http://localhost' + API_DEPTH_MODEL_PATH))
+    assert.equal(dGet.status, 200)
+    assert.equal(dGet.headers.get('x-nametag-model-source'), 'local-disk')
+    assert.equal(await dGet.text(), 'fake-depth-onnx')
   } finally {
     await fiber.dispose()
     if (prevHome === undefined) delete process.env.DSH_HOME

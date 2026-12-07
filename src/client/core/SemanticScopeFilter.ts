@@ -573,6 +573,7 @@ export class SemanticScopeFilter {
           colorIndex: box.colorIndex,
           recognizedAt: track.recognizedAt,
           similarity: track.recognizedSimilarity,
+          distanceMeters: box.distanceMeters,
         })
       }
     }

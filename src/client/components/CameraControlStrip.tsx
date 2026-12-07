@@ -17,6 +17,7 @@ export interface CameraControlStripProps {
   readonly embedPct: number
   readonly embedMessage: string
   readonly hostStorageStatus: ModelStatusResponse | null
+  readonly hostDepthStorageStatus?: ModelStatusResponse | null
   readonly vectorStats: { readonly totalTargets: number; readonly totalVectors: number }
   readonly matchThreshold: number
   readonly recognitionIouThreshold: number
@@ -283,6 +284,12 @@ export function CameraControlStrip(props: CameraControlStripProps): React.JSX.El
           <span className="nt-storage-key">{props.locale.translate('storage.modelPath')}</span>
           <span className="nt-storage-val">
             {props.hostStorageStatus?.cachePath ?? props.locale.translate('storage.loading')}
+          </span>
+        </div>
+        <div className="nt-storage-row">
+          <span className="nt-storage-key">{props.locale.translate('storage.depthModelPath')}</span>
+          <span className="nt-storage-val">
+            {props.hostDepthStorageStatus?.cachePath ?? props.locale.translate('storage.loading')}
           </span>
         </div>
           </>

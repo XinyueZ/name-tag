@@ -1,9 +1,12 @@
 import {
   DEFAULT_MATCH_THRESHOLD,
   DEFAULT_MATCH_TOP_K,
+  DEFAULT_MAX_DISTANCE_METERS,
   DEFAULT_RECOGNITION_IOU_THRESHOLD,
   DEFAULT_SCOPE_CONFIDENCE_THRESHOLD,
+  MAX_DISTANCE_UNLIMITED_METERS,
   MAX_MATCH_TOP_K,
+  MIN_DISTANCE_METERS,
   MIN_MATCH_TOP_K,
   type CameraScopeStateData,
   type GranularityParams,
@@ -23,6 +26,8 @@ export interface LoadedWorkspacePreferences {
   readonly matchThreshold: number
   readonly recognitionIouThreshold: number
   readonly matchTopK: number
+  readonly maxDistanceMeters: number
+  readonly distanceCardCollapsed: boolean
 }
 
 /**
@@ -41,6 +46,11 @@ export class PreferencesStore {
   public static sanitizeTopK(raw: unknown, fallback = DEFAULT_MATCH_TOP_K): number {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
     return Math.round(GranularityFilter.clamp(raw, MIN_MATCH_TOP_K, MAX_MATCH_TOP_K))
+  }
+
+  public static sanitizeMaxDistance(raw: unknown, fallback = DEFAULT_MAX_DISTANCE_METERS): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
+    return Number(GranularityFilter.clamp(raw, MIN_DISTANCE_METERS, MAX_DISTANCE_UNLIMITED_METERS).toFixed(1))
   }
 
   public static sanitizeGranularity(raw: unknown): GranularityParams | null {
@@ -81,6 +91,7 @@ export class PreferencesStore {
       DEFAULT_RECOGNITION_IOU_THRESHOLD,
     )
     const matchTopK = PreferencesStore.sanitizeTopK(obj.matchTopK, DEFAULT_MATCH_TOP_K)
+    const maxDistanceMeters = PreferencesStore.sanitizeMaxDistance(obj.maxDistanceMeters, DEFAULT_MAX_DISTANCE_METERS)
     return {
       granularity,
       granularityCardCollapsed: Boolean(obj.granularityCardCollapsed),
@@ -90,6 +101,8 @@ export class PreferencesStore {
       matchThreshold,
       recognitionIouThreshold,
       matchTopK,
+      maxDistanceMeters,
+      distanceCardCollapsed: Boolean(obj.distanceCardCollapsed),
     }
   }
 
@@ -113,6 +126,8 @@ export class PreferencesStore {
         DEFAULT_RECOGNITION_IOU_THRESHOLD,
       ),
       matchTopK: PreferencesStore.sanitizeTopK(raw.matchTopK, DEFAULT_MATCH_TOP_K),
+      maxDistanceMeters: PreferencesStore.sanitizeMaxDistance(raw.maxDistanceMeters, DEFAULT_MAX_DISTANCE_METERS),
+      distanceCardCollapsed: Boolean(raw.distanceCardCollapsed),
     }
   }
 
@@ -146,6 +161,8 @@ export class PreferencesStore {
     readonly matchThreshold?: number
     readonly recognitionIouThreshold?: number
     readonly matchTopK?: number
+    readonly maxDistanceMeters?: number
+    readonly distanceCardCollapsed?: boolean
   }): void {
     const payload: NameTagPreferences = {
       granularity: state.granularity,
@@ -165,6 +182,11 @@ export class PreferencesStore {
         DEFAULT_RECOGNITION_IOU_THRESHOLD,
       ),
       matchTopK: PreferencesStore.sanitizeTopK(state.matchTopK, DEFAULT_MATCH_TOP_K),
+      maxDistanceMeters: PreferencesStore.sanitizeMaxDistance(
+        state.maxDistanceMeters,
+        DEFAULT_MAX_DISTANCE_METERS,
+      ),
+      distanceCardCollapsed: Boolean(state.distanceCardCollapsed),
     }
     this.saveLocal(payload)
   }

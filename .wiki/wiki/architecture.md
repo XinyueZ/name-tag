@@ -21,7 +21,10 @@ All runtime logic is encapsulated in single-responsibility classes under `src/cl
 - `ColorPalette` (`src/client/core/ColorPalette.ts`): Deterministic vivid color assignment per bounding box.
 - `GranularityFilter` (`src/client/core/GranularityFilter.ts`): Containment NMS & granularity preset math inherited from [Source 001](../raw/001-project-inception-and-requirements.md).
 - `ModelCacheStore` (`src/client/core/ModelCacheStore.ts`): Two-tier local cache check (IndexedDB -> Host `/api/name-tag/model`) with streaming lazy-load progress.
+- `OrtExecutionMutex` (`src/client/core/OrtExecutionMutex.ts`): FIFO async mutex serializing all `onnxruntime-web` session create/run calls across `FastSamInferenceEngine` and `DepthPro2InferenceEngine` to prevent Emscripten Asyncify stack corruption.
 - `FastSamInferenceEngine` (`src/client/core/FastSamInferenceEngine.ts`): `onnxruntime-web` WebGPU/WASM session, RGB letterbox preprocessor, and YOLOv8-seg tensor decoder.
+- `DepthPro2InferenceEngine` (`src/client/core/DepthPro2InferenceEngine.ts`): Client-side `onnxruntime-web` WebGPU/WASM wrapper for Apple DepthPro2-S ONNX (`384×672` / auto-detected `480×640`, FP16 focal-free or auto-focal), outputting metric depth maps in meters + Turbo colormap helper.
+- `DistanceFilter` (`src/client/core/DistanceFilter.ts`): Metric depth gating layer placed between `GranularityFilter` and `SemanticScopeFilter`, overriding `All` / `Human Face` / custom scope filters by computing each SAM mask's median depth and dropping segments beyond `maxDistanceMeters`.
 - `CameraController` (`src/client/core/CameraController.ts`): `navigator.mediaDevices.getUserMedia` lifecycle, device enumeration, and stream switching.
 - `SavedPresetModels` (`src/client/core/SavedPresetModels.ts`): OOP domain classes `SavedPresetItem` (`id`, `text`, `selected`, `settings`) and `GranularitySettings`.
 - `CameraScopeModels` (`src/client/core/CameraScopeModels.ts`): Immutable OOP domain classes `CameraScopeItem` (with protected built-in `ALL_ID = 'all'` and `HUMAN_FACE_ID = 'human-face'`) and `CameraScopeCollection` managing unbounded user-added camera dropdown entries, selection, inline renames, and safe deletion.
@@ -41,6 +44,7 @@ All runtime logic is encapsulated in single-responsibility classes under `src/cl
 - `CameraScopeDropdown`: Atomic editable dropdown at the top-left of the camera viewport with immutable built-in “所有” (All) & “人脸” (Human Face), continuous Enter-to-add input (IME-safe), inline rename for custom entries, per-item `×` deletion, and a non-dismissible floating Tips bubble driven by `CameraTipsScheduler`.
 - `SplitPaneDivider`: Interactive draggable split handle ("把手") with pointer capture & double-click 50/50 reset.
 - `CameraControlStrip`: Camera start/stop, device selector, model cache/lazy-load status strip.
+- `DistanceControlCard`: Material Design 3 card mounted directly above `GranularityCard` implementing **「距离控制」** (`0.2m–10.0m/∞`, default `5.0m`), non-dismissible 5s/60s Tips bubble, optional Turbo depth heatmap switch, DepthPro2-S status/local `.onnx` loader, and live stats.
 - `GranularityCard`: Material Design 3 card implementing **“颗粒度”实时调控面板**.
 - `MdSliderField`: Reusable MD3 slider field atom.
 

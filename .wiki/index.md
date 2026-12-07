@@ -24,6 +24,7 @@ Content catalog for the **`name-tag`** DSH Web plugin project. Read this index f
 - [014-recognition-iou-nms-slider.md](./raw/014-recognition-iou-nms-slider.md) — Recognition Dedup IoU slider below Capture Match Similarity and tighter-inner-box-first NMS to suppress enclosing background boxes.
 - [015-post-recognition-semantic-gate.md](./raw/015-post-recognition-semantic-gate.md) — Post-recognition literal + cross-lingual semantic gate on recognized DB `{ title, description }` and Layer 1 negative-prompt conflict guard.
 - [016-topk-competitive-margin-slider.md](./raw/016-topk-competitive-margin-slider.md) — Top-K distinct target vector search (`default Top 5`, persisted slider in Card 1) + `0.08` competitive margin selector solving Top-1 shadowing.
+- [017-distance-control-depthpro2.md](./raw/017-distance-control-depthpro2.md) — Distance Control card (`DepthPro2-S` ONNX FP16) mounted above Granularity, overriding all scope filters with default 5.0m cutoff, 5s/60s Tips bubble, optional depth overlay, and metric BBox tags.
 
 ## Wiki Pages (Maintained)
 - [architecture.md](./wiki/architecture.md) — Dual-face DSH plugin structure, OOP classes, and atomic component hierarchy.

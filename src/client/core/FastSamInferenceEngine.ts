@@ -1,5 +1,6 @@
 import * as ort from 'onnxruntime-web/webgpu'
 import { API_ORT_PREFIX, type BoundingBox } from '../../invariant'
+import { OrtExecutionMutex } from './OrtExecutionMutex'
 
 export interface LetterboxMeta {
   readonly scale: number
@@ -90,10 +91,12 @@ export class FastSamInferenceEngine {
 
     if (canWebGpu) {
       try {
-        this.session = await ort.InferenceSession.create(bytes, {
-          executionProviders: ['webgpu', 'wasm'],
-          graphOptimizationLevel: 'all',
-        })
+        this.session = await OrtExecutionMutex.runExclusive(() =>
+          ort.InferenceSession.create(bytes, {
+            executionProviders: ['webgpu', 'wasm'],
+            graphOptimizationLevel: 'all',
+          }),
+        )
         this.activeEp = 'webgpu'
       } catch {
         this.session = null
@@ -101,10 +104,12 @@ export class FastSamInferenceEngine {
     }
 
     if (this.session === null) {
-      this.session = await ort.InferenceSession.create(bytes, {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
-      })
+      this.session = await OrtExecutionMutex.runExclusive(() =>
+        ort.InferenceSession.create(bytes, {
+          executionProviders: ['wasm'],
+          graphOptimizationLevel: 'all',
+        }),
+      )
       this.activeEp = 'wasm'
     }
 
@@ -417,7 +422,10 @@ export class FastSamInferenceEngine {
     const { tensor, letterbox } = this.preprocessVideoFrame(video)
     let results: Record<string, ort.Tensor> | null = null
     try {
-      results = await this.session.run({ [this.inputName]: tensor })
+      const activeSession = this.session
+      results = await OrtExecutionMutex.runExclusive(() =>
+        activeSession.run({ [this.inputName]: tensor }),
+      )
       const predName = this.session.outputNames[0]
       const predTensor = results[predName]
       const protoName = this.session.outputNames.length > 1 ? this.session.outputNames[1] : undefined
