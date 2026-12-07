@@ -286,3 +286,7 @@ Chronological append-only log of project milestones, ingests, builds, and lint c
 - Added `OrtExecutionMutex`, `DepthPro2InferenceEngine`, and `DistanceFilter` (`src/client/core/`) to run DepthPro2-S FP16 (`384×672` / auto-detected `480×640`) on WebGPU/WASM safely alongside FastSAM-s, computing per-mask median depth in meters and dropping far segments BEFORE `All` / `Human Face` / custom scope filtering.
 - Added atomic `DistanceControlCard.tsx` mounted directly above `GranularityCard` with `0.2m ~ 10.0m (∞)` slider (default middle `5.0m`, persisted in `PreferencesStore`), 5s/60s non-dismissible warm amber Tips bubble (`CameraTipsScheduler`), optional Turbo depth heatmap overlay toggle on `CameraViewport`, and metric distance suffix (`· 0.62m`) on recognized CV BBox tags.
 - Updated `T.js` (166 EN/ZH keys, 0 unused), `S.js`, `README.md`, unit tests (`22/22` passing), and `.wiki/` (`raw/017`).
+
+## [2026-12-07] ingest | Sync README.md and semantic-filter-pipeline.png with 3-layer DepthPro2-S Distance Control
+- Re-rendered `assets/semantic-filter-pipeline.png` (2x Retina) to depict the complete 3-layer post-segmentation pipeline (`GranularityFilter` -> `DepthPro2-S DistanceFilter` overriding all scopes -> `SemanticScopeFilter` -> Downstream Pocket & metric BBox).
+- Synchronized all English & Chinese sections of `README.md` (intro, TOC, Models & Frameworks table adding DepthPro2-S + `OrtExecutionMutex`, Section 5 3-layer filtering, Section 6 UI reference, and removed stale `FAISS` / `src/vector-store.ts` references).

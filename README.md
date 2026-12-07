@@ -1,8 +1,8 @@
 # Name Tag (`@deepseek-ai/dsh-client-name-tag`)
 
-A dedicated, permanent **DeepSeek Harness (DSH) Web** plugin for **100% client-side AI** — **class-agnostic object segmentation, transparent cutout augmentation, multimodal embedding, preferences, and vector-database recognition all run and persist strictly inside each user's browser** (`WebGPU/WASM` + `IndexedDB` + `localStorage`). Even when DSH is deployed in the cloud for multiple concurrent users, the server executes zero AI inference and stores zero user data or vectors, ensuring complete multi-user isolation and privacy.
+A dedicated, permanent **DeepSeek Harness (DSH) Web** plugin for **100% client-side AI** — **class-agnostic object segmentation (`FastSAM-s`), monocular metric depth filtering (`DepthPro2-S`), transparent cutout augmentation, multimodal embedding (`EmbeddingGemma 2`), preferences, and vector-database recognition all run and persist strictly inside each user's browser** (`WebGPU/WASM` + `IndexedDB` + `localStorage`). Even when DSH is deployed in the cloud for multiple concurrent users, the server executes zero AI inference and stores zero user data or vectors, ensuring complete multi-user isolation and privacy.
 
-一个专为 **DeepSeek Harness (DSH) Web** 打造的永久集成插件，坚持 **100% 纯客户端 AI 架构**——**无类别物体分割、透明背景抠图增强、多模态向量编码、偏好预设以及向量数据库读写全部在用户各自的浏览器本地完成与存储**（`WebGPU/WASM` + `IndexedDB` + `localStorage`）。即使将 DSH 部署在云端供多用户同时访问，服务端也不运行任何 AI 推理、不保存任何用户数据或向量，天然保证多用户完全隔离与隐私安全。
+一个专为 **DeepSeek Harness (DSH) Web** 打造的永久集成插件，坚持 **100% 纯客户端 AI 架构**——**无类别物体分割（`FastSAM-s`）、单目米制深度距离过滤（`DepthPro2-S`）、透明背景抠图增强、多模态向量编码（`EmbeddingGemma 2`）、偏好预设以及向量数据库读写全部在用户各自的浏览器本地完成与存储**（`WebGPU/WASM` + `IndexedDB` + `localStorage`）。即使将 DSH 部署在云端供多用户同时访问，服务端也不运行任何 AI 推理、不保存任何用户数据或向量，天然保证多用户完全隔离与隐私安全。
 
 ![Name Tag Demo](./assets/name-tag-demo.gif)
 
@@ -16,7 +16,7 @@ A dedicated, permanent **DeepSeek Harness (DSH) Web** plugin for **100% client-s
 | [2. Global Installation on DSH Web](#en-install) | [2. 在 DSH Web 上的全局安装（永久挂载）](#zh-install) |
 | [3. Models & Frameworks (Design Rationale)](#en-models) | [3. 模型与框架选型说明（为什么这样选）](#zh-models) |
 | [4. Core Workflow & Logic](#en-workflow) | [4. 核心逻辑与双阶段闭环流程](#zh-workflow) |
-| [5. Post-Segmentation Semantic Filter & Trade-offs](#en-filter) | [5. 分割后的语义过滤层原理、实现与模型取舍](#zh-filter) |
+| [5. Post-Segmentation 3-Layer Filtering (Granularity, Distance & Semantics)](#en-filter) | [5. 分割后的三层过滤（颗粒度、距离控制与语义筛选）及模型取舍](#zh-filter) |
 | [6. UI Elements Reference](#en-ui) | [6. 界面各元素功能详解](#zh-ui) |
 
 ---
@@ -63,7 +63,7 @@ pnpm dsh web
 ```
 Open `http://127.0.0.1:3080` in a WebGPU-capable browser (Chrome / Edge / Safari 26+ on macOS, Windows, or Android). The **Name Tag** tab appears at the far right of the conversation view tab bar.
 
-> **Upgrade note**: After editing client-only files (`src/client/*`) and running `pnpm run build`, a browser hard refresh (`Cmd+Shift+R` / `Ctrl+F5`) loads the updated `lib/client.js`. Whenever Node host files (`src/index.ts`, `src/invariant.ts`, `src/vector-store.ts`) change, restart `pnpm dsh web`.
+> **Upgrade note**: After editing client-only files (`src/client/*`) and running `pnpm run build`, a browser hard refresh (`Cmd+Shift+R` / `Ctrl+F5`) loads the updated `lib/client.js`. Whenever Node host files (`src/index.ts`, `src/invariant.ts`) change, restart `pnpm dsh web`.
 
 ---
 
@@ -73,7 +73,8 @@ Open `http://127.0.0.1:3080` in a WebGPU-capable browser (Chrome / Edge / Safari
 | Layer | Technology | Role & Why Chosen |
 | :--- | :--- | :--- |
 | **CV Model** | **FastSAM-s** (`SpatialHub/fastsam-onnx`, ~47 MB ONNX) | **Class-agnostic one-shot instance segmentation**. Name Tag does not need the CV model to classify object categories—it only needs to detect *"this is an object"* and extract its segmentation mask/bbox in real time inside the browser. Unlike vanilla SAM (which requires hundreds of grid prompts per frame), FastSAM-s executes in a **single forward pass**, paired with **Containment NMS** (`GranularityFilter`) to prevent sub-part fragmentation (e.g., mouth/glasses inside a face or handles inside a car). |
-| **CV Framework** | **`onnxruntime-web`** (WebGPU + WASM SIMD fallback) | Runs FastSAM-s locally inside the browser with zero server GPU cost, backed by local `/api/name-tag/ort/*` runtime hosting and 3-tier lazy-load caching (Browser IndexedDB → Host disk → HuggingFace). |
+| **Depth Model** | **DepthPro2-S** ([`apple-aiml-research/ml-depth-pro-2`](https://github.com/apple-aiml-research/ml-depth-pro-2) · ONNX FP16 [`christianengel/DepthPro2-S-ONNX`](https://huggingface.co/christianengel/DepthPro2-S-ONNX), ~50 MB) | **Monocular metric depth estimation in meters**. Estimates per-pixel distance (`384×672` 16:9 or auto-detected `480×640` 4:3) to physically filter out distant background masks before any scope filter (`All` / `Human Face` / custom), render an optional Turbo depth heatmap overlay, and annotate recognized CV BBoxes with real distance (`· 0.62m`). Supports 3-tier local-first caching (IndexedDB → Host read-only mirror `/api/name-tag/depth-model` → HF) + manual `.onnx` upload. *(Note: Apple DepthPro2 weights are licensed for non-commercial research use only.)* |
+| **CV & Depth Runtime** | **`onnxruntime-web`** (WebGPU + WASM SIMD fallback) + `OrtExecutionMutex` | Runs both `FastSAM-s` and `DepthPro2-S` locally inside the browser with zero server GPU cost, backed by local `/api/name-tag/ort/*` runtime hosting and serialized via `OrtExecutionMutex` so Emscripten Asyncify WebGPU/WASM calls never collide. |
 | **Embedding Model** | **EmbeddingGemma 2** (`onnx-community/embeddinggemma-2-ONNX`, `q4`) | Google DeepMind's natively multimodal embedding model (768-dim L2-normalized vector space). Configured with `audio_config = null` so only the Vision (170M) + Text (270M) encoders load in the browser, compressing segmented object cutouts into semantic index vectors. |
 | **Embedding Runtime** | **`@huggingface/transformers` (Transformers.js v4)** | Runs EmbeddingGemma 2 in-browser (WebGPU primary, WASM fallback) and caches weights in Browser CacheStorage (`transformers-cache`), lazy-loaded in parallel with FastSAM-s upon starting the camera. |
 | **LLM / Vector Framework & DB** | **LangChain JS** (`@langchain/core`) + **Browser IndexedDB (`IndexedDbLangChainVectorStore`)** | All embedding abstractions (`Embeddings`), metadata documents (`Document`), vector indexing (`addVectors`), and cosine similarity search (`similaritySearchVectorWithScore`) run **100% client-side in the user's browser** through a custom **LangChain JS `VectorStore`** subclass persisted in Browser **IndexedDB** (`dsh-name-tag-vectors`). Multi-user cloud deployments remain completely isolated with zero server-side user data. |
@@ -92,11 +93,14 @@ The application forms a clean **two-stage closed loop** on top of live class-agn
 ---
 
 <a id="en-filter"></a>
-### 5. Post-Segmentation Semantic Filter & Model Trade-offs
+### 5. Post-Segmentation 3-Layer Filtering (Granularity, Distance & Semantics) & Model Trade-offs
 
-![Post-Segmentation Semantic Filtering Pipeline](./assets/semantic-filter-pipeline.png)
+![Post-Segmentation 3-Layer Filtering Pipeline](./assets/semantic-filter-pipeline.png)
 
-After **Layer 1 (`FastSAM-s` + `GranularityFilter`)** produces clean whole-object masks at ~20 FPS, Name Tag adds a real-time **Layer 2 (`SemanticScopeFilter`)** controlled by the top-left **`CameraScopeDropdown`** so users can focus exclusively on a chosen target (e.g., built-in **Human Face** or custom **labubu**) without losing real-time frame rate:
+On top of live `FastSAM-s` instance segmentation, Name Tag applies a clean **3-layer post-segmentation filter stack** before anything reaches the canvas overlay, click-to-tag, or Pocket:
+- **Layer 1 — Structural Granularity (`GranularityFilter`)**: Containment NMS (`τ_nest`), min relative area %, and objectness confidence produce clean whole-object masks at ~20 FPS.
+- **Layer 2 — Metric Distance Cutoff (`DepthPro2-S` + `DistanceFilter`, Overrides All Scopes)**: Samples the robust median metric depth (meters) inside each SAM mask and drops any segment farther than `maxDistanceMeters` (`0.2 m ~ 10.0 m/∞`, default **`5.0 m`**). This gate runs **before** `CameraScopeDropdown`—overriding `All`, `Human Face`, `glass`, and every custom filter (and passes through non-blockingly when the depth model has not finished loading yet).
+- **Layer 3 — Semantic Scope Filter (`SemanticScopeFilter`)**: Controlled by the top-left **`CameraScopeDropdown`** so users can focus exclusively on a chosen target (e.g., built-in **Human Face** or custom **labubu**) without losing real-time frame rate:
 
 #### How the Filter Works Today (`src/client/core/SemanticScopeFilter.ts`)
 1. **Zero-Overhead Bypass for `All`**: When **`All`** is selected (default), Layer 2 is completely bypassed—preserving 100% of the original behavior.
@@ -131,27 +135,27 @@ We evaluated and prototyped running a dedicated client-side multimodal decision/
 - **Center Divider Handle (`SplitPaneDivider`)**: Drag horizontally to resize camera viewport vs. control panel (`26% ~ 74%`); double-click to reset `50 / 50`.
 
 #### B. Left Pane — Live Camera Viewport (`CameraViewport`)
-- **Video + High-DPI Segmentation Canvas**: Live camera stream (mirrored by default) overlaid with colored instance segmentation masks and crisp contours. Hovering highlights a segment; clicking opens **Target Tagging**. Once an object is recognized against the browser vector store, a classic CV **bounding box + `title` + 3-decimal similarity tag** (e.g., `glass 0.912`) is drawn directly around it (completely independent of the segmentation `Prob. Tags` switch).
+- **Video + High-DPI Segmentation Canvas**: Live camera stream (mirrored by default) overlaid with an optional translucent Turbo depth heatmap (toggled from `Distance Control`), colored instance segmentation masks, and crisp contours. Hovering highlights a segment; clicking opens **Target Tagging**. Once an object is recognized against the browser vector store, a classic CV **bounding box + `title` + 3-decimal similarity + metric distance tag** (e.g., `glass 0.912 · 0.62m`) is drawn directly around it (completely independent of the segmentation `Prob. Tags` switch).
 - **Top-Left Editable Scope Dropdown (`CameraScopeDropdown`)**: Anchored at the top-left of the camera frame with two locked built-in options (**`All`** and **`Human Face`**) plus unbounded user-added targets (press `Enter` continuously to add; custom items support inline `✎` rename and `×` delete). Includes an internal **`Filter Confidence`** slider (`0.00 ~ 1.00`, default **`0.50`**, persisted in `localStorage`) directly beneath the input, plus a warm golden-amber non-dismissible **Tips bubble** (appears for 5s on every camera start and repeats every 60s).
 - **HUD Chips**: Shows viewport label, active semantic scope filter status chip (matched count & peak score when non-`All`), FastSAM-s status, click-to-tag hint, live resolution, and detection FPS.
 
 #### C. Right Pane — Card 1: Camera, Models & Matching (`CameraControlStrip`)
 - **Primary Action Row**:
-  - **`Start Camera` / `Stop Camera`**: Controls webcam streaming and simultaneously triggers lazy-loading for both `FastSAM-s` and `EmbeddingGemma 2`.
+  - **`Start Camera` / `Stop Camera`**: Controls webcam streaming and triggers lazy-loading for `FastSAM-s`, `EmbeddingGemma 2`, and `DepthPro2-S`.
   - **`Mirror`**: Toggles horizontal camera mirroring (**ON by default**).
   - **`Database`**: Opens the 5-column **Vector Database Contents** modal (`index` showing first 5 `...` last 5 floats, full `augmentation`, resizable `title` & `description` columns, clickable `timestamp` sorted `DESC` by default).
   - **`Open Pocket`**: Opens the draggable **Pocket** floating window manually (even when empty).
 - **Camera Selector**: Switches between available video input devices.
 - **Model & Cache Row**:
-  - **`Preload Model`**: Checks local caches and preloads both models; shows a **`❗️` alert badge** on the top-right corner when no local `FastSAM-s` cache exists.
+  - **`Preload Model`**: Checks local caches and preloads `FastSAM-s`, `EmbeddingGemma 2`, and `DepthPro2-S`; shows a **`❗️` alert badge** on the top-right corner when no local `FastSAM-s` cache exists.
   - **`Load .onnx`**: Manually imports a local `.onnx` FastSAM model file.
-  - **`Clear Vector DB`**: Clears **only** the browser-local IndexedDB vector database (`dsh-name-tag-vectors`), preserving cached CV/embedding models and granularity presets.
-  - **`Clear Cache`**: Wipes `FastSAM-s` IndexedDB cache, `EmbeddingGemma 2` Browser Cache (`transformers-cache`), saved granularity presets/preferences (`localStorage`), the browser vector database (`dsh-name-tag-vectors`), and the Pocket.
+  - **`Clear Vector DB`**: Clears **only** the browser-local IndexedDB vector database (`dsh-name-tag-vectors`), preserving cached CV/depth/embedding models and preferences.
+  - **`Clear Cache`**: Wipes `FastSAM-s` & `DepthPro2-S` IndexedDB caches, `EmbeddingGemma 2` Browser Cache (`transformers-cache`), all persisted preferences/thresholds/scopes (`localStorage`, resetting Distance Control to `5.0 m`), the browser vector database (`dsh-name-tag-vectors`), and the Pocket.
 - **Dual Model Status Banners**: Real-time lazy-load progress bars and execution backend badges (`WebGPU` / `WASM`) for both **FastSAM-s** and **EmbeddingGemma 2**.
 - **`Capture Match Similarity` Slider**: Controls Pocket vector DB cosine similarity (`0.00 ~ 1.00`, **default `0.78`**, persisted in `localStorage` independently from the dropdown's `Filter Confidence` slider and reset on `Clear Cache`) with a **`Default`** reset button.
 - **`Recognition Dedup IoU` Slider**: Placed directly beneath `Capture Match Similarity` (`0.00 ~ 1.00`, **default `0.30`**, persisted in `localStorage` with a **`Default`** reset button). Runs **strict per-class NMS only within the same label** (`max(IoU, IoM)` keeping tighter inner boxes for enclosures and higher-similarity hits for touching siblings); different labels (e.g., `papa` and `glass`) never suppress each other even when nested.
 - **`Match Candidates Top-K` Slider**: Placed directly beneath `Recognition Dedup IoU` (`Top 1 ~ Top 500`, **default `Top 30`**, persisted in `localStorage` with a **`Default`** reset button). When filtering a non-`All` scope, `BrowserTargetVectorRepository.searchMatches` returns up to Top-K distinct database targets above `matchThreshold`, and `SemanticScopeFilter.selectScopedMatch` picks the best scope-matching target within a `0.08` competitive margin of Top-1 (solving Top-1 shadowing such as `glass` shadowing `papa` while preventing pure glasses crops from being mislabeled `papa`).
-- **`Client-Side Local Storage & Caches` (Collapsible, default closed)**: Expands to display the browser vector DB (`IndexedDB dsh-name-tag-vectors` + target/vector counts), `localStorage` preferences key, browser model caches, and the optional read-only Host model mirror path.
+- **`Client-Side Local Storage & Caches` (Collapsible, default closed)**: Expands to display the browser vector DB (`IndexedDB dsh-name-tag-vectors` + target/vector counts), `localStorage` preferences key, browser model caches, and the optional read-only Host mirror paths for both `FastSAM-s.onnx` and `depthpro2-s-fp16.onnx`.
 
 #### D. Right Pane — Card 2: `Distance Control` (`DistanceControlCard`)
 - Mounted directly above the Granularity card and powered by client-side **DepthPro2-S ONNX (FP16)** (`onnxruntime-web` WebGPU/WASM, serialized with `FastSAM-s` via `OrtExecutionMutex`, 3-tier local-first cache + manual `Load Depth .onnx` import; note Apple DepthPro2 weights are non-commercial research use only).
@@ -167,7 +171,7 @@ We evaluated and prototyped running a dedicated client-side multimodal decision/
 
 #### F. Modals & Floating Pocket
 - **`Target Tagging` Modal (`TargetTagModal`)**: Left **2×3** transparent cutout + augmentations grid; right required **`Title *`** & **`Description *`** inputs + **`Save`** button.
-- **`Vector Database Contents` Modal (`VectorDbModal`)**: 5-column FAISS inspector with draggable right borders on `title` & `description` and clickable `timestamp` sort.
+- **`Vector Database Contents` Modal (`VectorDbModal`)**: 5-column browser IndexedDB vector-store inspector with draggable right borders on `title` & `description` and clickable `timestamp` sort.
 - **`Pocket` Floating Window (`PocketFloatingWindow`)**: High-contrast draggable narrow floating strip stacking matched raw camera crops (keeping camera background) + matched database `title` top-to-bottom.
 
 ---
@@ -214,7 +218,7 @@ pnpm dsh web
 ```
 在支持 WebGPU 的浏览器（macOS / Windows / Android 的 Chrome、Edge 或 Safari 26+）访问 `http://127.0.0.1:3080`，会话选项卡最末尾即可看到 **Name Tag**。
 
-> **更新说明**：仅修改前端代码（`src/client/*`）并执行 `pnpm run build` 后，浏览器强刷（`Cmd+Shift+R` / `Ctrl+F5`）即可生效；若修改了宿主机代码（`src/index.ts`、`src/invariant.ts`、`src/vector-store.ts`），需重启一次 `pnpm dsh web`。
+> **更新说明**：仅修改前端代码（`src/client/*`）并执行 `pnpm run build` 后，浏览器强刷（`Cmd+Shift+R` / `Ctrl+F5`）即可生效；若修改了宿主机代码（`src/index.ts`、`src/invariant.ts`），需重启一次 `pnpm dsh web`。
 
 ---
 
@@ -224,7 +228,8 @@ pnpm dsh web
 | 层级 | 选用方案 | 职责与选型原因 |
 | :--- | :--- | :--- |
 | **CV 分割模型** | **FastSAM-s**（`SpatialHub/fastsam-onnx`，~47 MB ONNX） | **无类别单次前向实例分割**。Name Tag 不依赖检测器去判断“这是什么类别”，只需要在浏览器端实时确定“这是一个完整物件”并拿到它的分割掩码与 bbox，语义识别交由后续 Embedding + 向量检索承担。相比原生 SAM 每帧需铺数百个网格点提示，FastSAM-s 只需**单次前向推理**即可输出全部候选实例，并配合 **Containment NMS**（`GranularityFilter`）避免切分出五官、车门把手等零碎子部件。 |
-| **CV 推理框架** | **`onnxruntime-web`**（WebGPU 优先 + WASM SIMD 兜底） | 在浏览器客户端直接运行 FastSAM-s，零服务端 GPU 开销；插件 Node 宿主机本地托管 `/api/name-tag/ort/*` 运行时资产，并通过三级本地优先懒加载（浏览器 IndexedDB → 宿主机磁盘缓存 → HuggingFace）加速加载。 |
+| **深度估计模型** | **DepthPro2-S**（[`apple-aiml-research/ml-depth-pro-2`](https://github.com/apple-aiml-research/ml-depth-pro-2) · ONNX FP16 [`christianengel/DepthPro2-S-ONNX`](https://huggingface.co/christianengel/DepthPro2-S-ONNX)，~50 MB） | **单目米制深度估计（单位：米）**。自动识别 `384×672`（16:9）或 `480×640`（4:3）静态输入，计算每个 SAM 掩码内的中位深度，在所有语义筛选器（`All` / `人脸` / 自定义）之前先从物理距离上剔除远景背景；同时支持可选的 Turbo 伪彩色深度热力图叠加，并在识别框标签上显示真实距离（`· 0.62m`）。采用三级本地优先缓存（IndexedDB → 宿主机只读镜像 `/api/name-tag/depth-model` → HF）并支持手动导入 `.onnx`。*（注：Apple DepthPro2 权重仅限非商业科研使用。）* |
+| **CV 与深度运行时** | **`onnxruntime-web`**（WebGPU 优先 + WASM SIMD 兜底）+ `OrtExecutionMutex` | 在浏览器客户端直接运行 `FastSAM-s` 与 `DepthPro2-S`，零服务端 GPU 开销；插件 Node 宿主机本地托管 `/api/name-tag/ort/*` 运行时资产，并通过 `OrtExecutionMutex` 严格串行避免 Emscripten Asyncify 并发栈冲突。 |
 | **嵌入模型** | **EmbeddingGemma 2**（`onnx-community/embeddinggemma-2-ONNX`，`q4` 量化） | Google DeepMind 开源原生多模态嵌入模型（统一 768 维 L2 归一化空间）。初始化时显式置空音频编码器（`audio_config = null`），仅加载视觉（170M）+ 文本（270M）编码器，把裁剪后的物体图片压缩为高区分度向量索引。 |
 | **嵌入推理框架** | **`@huggingface/transformers`（Transformers.js v4）** | 在浏览器端直接运行 EmbeddingGemma 2，权重缓存在浏览器 CacheStorage（`transformers-cache`），并在开启摄像头时与 FastSAM-s 同步触发懒加载。 |
 | **LLM 框架与向量库** | **LangChain JS**（`@langchain/core`）+ **浏览器 IndexedDB（`IndexedDbLangChainVectorStore`）** | 所有嵌入抽象（`Embeddings`）、文档实体（`Document`）、向量写入（`addVectors`）与余弦相似度检索（`similaritySearchVectorWithScore`）**100% 在各自用户浏览器本地运行**，通过继承 LangChain `VectorStore` 并持久化到浏览器 **IndexedDB**（`dsh-name-tag-vectors`）实现。云端多用户访问天然绝对隔离，服务端不存任何业务向量与偏好。 |
@@ -243,11 +248,14 @@ pnpm dsh web
 ---
 
 <a id="zh-filter"></a>
-### 5. 分割后的语义过滤层原理、实现与模型取舍
+### 5. 分割后的三层过滤（颗粒度、距离控制与语义筛选）及模型取舍
 
-![分割后双层过滤与一向量两用实时管线图](./assets/semantic-filter-pipeline.png)
+![分割后三层过滤与一向量两用实时管线图](./assets/semantic-filter-pipeline.png)
 
-在 **底层（Layer 1：`FastSAM-s` + `GranularityFilter`）** 以约 20 FPS 稳定产出整物分割掩码的基础上，Name Tag 在其上方叠加了一层实时 **语义过滤层（Layer 2：`SemanticScopeFilter`）**，由镜头左上角的 **`CameraScopeDropdown`** 控制，实现“只保留你当前关心的目标（如内置的 **人脸** 或自定义的 **labubu**）”且不拖慢实时帧率：
+在实时 `FastSAM-s` 实例分割之上，Name Tag 构建了清晰的**三层递进过滤管线**，所有分割块必须依次通过后才能进入画布渲染、点击标记与「口袋」：
+- **第一层（Layer 1：结构颗粒度 `GranularityFilter`）**：通过嵌套包含阈值 `τ_nest`、最小相对面积占比与置信度抑制五官/把手等零碎子块，以 ~20 FPS 稳定输出整物候选掩码。
+- **第二层（Layer 2：物理距离门控 `DepthPro2-S` + `DistanceFilter`，凌驾于一切语义筛选之上）**：对每个 SAM 掩码取中位米制深度，直接剔除超出「最大保留距离」（`0.2 m ~ 10.0 m / ∞`，默认 **`5.0 m`**）的远景背景块；该层位于 `CameraScopeDropdown` **之前**，凌驾于「所有」「人脸」「glass」及一切自定义筛选器之上（深度模型未就绪时自动无阻塞放行）。
+- **第三层（Layer 3：语义筛选层 `SemanticScopeFilter`）**：由镜头左上角的 **`CameraScopeDropdown`** 控制，实现“只保留你当前关心的目标（如内置的 **人脸** 或自定义的 **labubu**）”且不拖慢实时帧率：
 
 #### 当前原理与实现（`src/client/core/SemanticScopeFilter.ts`）
 1. **「所有 / All」零开销旁路**：默认选中 **「所有」** 时，直接 100% 跳过语义过滤层，与原有全量分割/捕捉行为完全一致。
@@ -282,27 +290,27 @@ pnpm dsh web
 - **中间分栏拖动把手（`SplitPaneDivider`）**：支持左右横向拖拽调节摄像头区域与右侧功能区宽度（`26% ~ 74%`），双击重置为 `50 / 50`。
 
 #### B. 左侧视窗 — 实时摄像头区域（`CameraViewport`）
-- **实时视频 + 高 DPI 分割叠加层**：实时渲染摄像头画面（默认开启镜像），并覆盖多色实例分割掩码与轮廓线；鼠标悬停会高亮对应块，点击即弹出「目标标记」弹窗。一旦物体在浏览器向量库中被认出，画面上会同步在其周围绘制经典的 CV **矩形边界框 + `title` + 三位小数概率标签**（例如 `glass 0.912`，四舍五入，与分割掩码的「概率标签」开关相互独立）。
+- **实时视频 + 高 DPI 分割叠加层**：实时渲染摄像头画面（默认开启镜像），支持从「距离控制」卡片叠加半透明 Turbo 伪彩色深度热力图，并覆盖多色实例分割掩码与轮廓线；鼠标悬停高亮、点击弹出「目标标记」弹窗。一旦物体在浏览器向量库中被认出，画面上会同步在其周围绘制经典的 CV **矩形边界框 + `title` + 三位小数概率 + 米制距离标签**（例如 `glass 0.912 · 0.62m`，与分割掩码的「概率标签」开关相互独立）。
 - **左上方可编辑类别筛选下拉框（`CameraScopeDropdown`）**：内置两个不可编辑、不可删除的固定项 **「所有」** 与 **「人脸」**，支持在输入框中连续输入并按 `Enter` 无限添加自定义目标（自定义项支持行内 `✎` 重命名与 `×` 删除）；输入框正下方内置 **「筛选置信度阈值」** 滑块（`0.00 ~ 1.00`，默认 **`0.50`**，持久化于 `localStorage`）；每次开启摄像头时左上方会弹出 5 秒不可主动关闭的暖金渐变 **Tips 气泡**，并每 1 分钟自动重弹一次。
 - **顶部悬浮 HUD 胶囊**：展示视窗名称、当前语义筛选状态芯片（非「所有」时实时显示命中数与最高分）、模型状态、点击标记提示、实时分辨率与检测 FPS。
 
 #### C. 右侧功能区 — 第一张卡：摄像头、模型与匹配控制卡（`CameraControlStrip`）
 - **主操作按钮行**：
-  - **「开启摄像头 / 停止摄像头」**：控制摄像头启停，并在开启时同步懒加载 `FastSAM-s` 与 `EmbeddingGemma 2`。
+  - **「开启摄像头 / 停止摄像头」**：控制摄像头启停，并在开启时同步懒加载 `FastSAM-s`、`EmbeddingGemma 2` 与 `DepthPro2-S`。
   - **「镜像」**：切换画面左右镜像（**默认开启**）。
-  - **「数据库」**：打开 **5 列表格弹窗**查看 FAISS 向量库（`index` 显示前 5 位 `...` 后 5 位、`augmentation` 全文、可横向拖拽调节列宽的 `title` 与 `description` 全文、可点击切换升降序且默认 `DESC` 的 `timestamp` 列）。
+  - **「数据库」**：打开 **5 列表格弹窗**查看浏览器本地 IndexedDB 向量库（`index` 显示前 5 位 `...` 后 5 位、`augmentation` 全文、可横向拖拽调节列宽的 `title` 与 `description` 全文、可点击切换升降序且默认 `DESC` 的 `timestamp` 列）。
   - **「打开口袋」**：手动打开可拖动的「口袋」浮动窗（即使暂未命中任何物体也可打开）。
 - **摄像头设备下拉选择**：在多摄像头环境下切换输入设备。
 - **模型与缓存控制行**：
-  - **「预加载模型」**：检查本地缓存并预加载双模型；当本地未发现 `FastSAM-s` 模型时，按钮右上角显示 **`❗️` 提醒角标**。
-  - **「导入 .onnx」**：支持手动选择本地 `.onnx` 模型文件加载。
-  - **「清空向量库」**：**仅清空**当前浏览器的 IndexedDB 向量数据库（`dsh-name-tag-vectors`），保留已缓存的模型权重与颗粒度预设。
-  - **「清缓存」**：一键清空 `FastSAM-s` IndexedDB 缓存、`EmbeddingGemma 2` 浏览器缓存（`transformers-cache`）、颗粒度参数与已保存预设（`localStorage`）、浏览器向量库（`dsh-name-tag-vectors`）以及口袋内容。
+  - **「预加载模型」**：检查本地缓存并预加载 `FastSAM-s`、`EmbeddingGemma 2` 与 `DepthPro2-S`；当本地未发现 `FastSAM-s` 模型时，按钮右上角显示 **`❗️` 提醒角标**。
+  - **「导入 .onnx」**：支持手动选择本地 `.onnx` FastSAM 模型文件加载。
+  - **「清空向量库」**：**仅清空**当前浏览器的 IndexedDB 向量数据库（`dsh-name-tag-vectors`），保留已缓存的分割/深度/嵌入模型权重与偏好预设。
+  - **「清缓存」**：一键清空 `FastSAM-s` 与 `DepthPro2-S` 的 IndexedDB 缓存、`EmbeddingGemma 2` 浏览器缓存（`transformers-cache`）、全部持久化偏好/阈值/距离设定与下拉项（`localStorage`，距离控制重置为 `5.0 m`）、浏览器向量库（`dsh-name-tag-vectors`）以及口袋内容。
 - **双模型状态与进度条**：分别展示 `FastSAM-s` 与 `EmbeddingGemma 2` 的加载状态及执行后端（`WebGPU` / `WASM`）。
 - **「捕捉匹配相似度阈值」滑块**：专用于「口袋」功能的向量库余弦相似度阈值（范围 `0.00 ~ 1.00`，**默认 `0.78`**，与下拉框内的「筛选置信度阈值」相互独立，均持久化于 `localStorage` 并在「清缓存」时重置），右侧配有 **「默认」** 快捷重置按钮。
 - **「识别框去重 IoU 阈值」滑块**：位于「捕捉匹配相似度阈值」正下方（范围 `0.00 ~ 1.00`，**默认 `0.30`**，持久化于 `localStorage` 并配有 **「默认」** 快捷重置按钮）。严格执行**仅同标签内生效的 Per-Class NMS**（`max(IoU, IoM)`，包裹型留紧凑内框、搭边型留高相似度框），不同标签（如 `papa` 与 `glass`）即使互相包含也绝不互删。
 - **「匹配候选 Top-K」滑块**：位于「识别框去重 IoU 阈值」正下方（范围 `Top 1 ~ Top 500`，**默认 `Top 30`**，持久化于 `localStorage` 并配有 **「默认」** 快捷重置按钮）。在非「所有」筛选模式下，向量库返回前 K 个达标不同目标，由 `SemanticScopeFilter.selectScopedMatch` 在距总 Top-1 不超过 `0.08` 竞争间隔的候选中择优匹配当前筛选目标，避免目标被其他高分局部物体（如 `glass` 遮挡 `papa`）遮蔽。
-- **「客户端本地存储与缓存位置」折叠子块（默认关闭）**：点击可展开查看浏览器向量库（`IndexedDB dsh-name-tag-vectors` 及目标/向量数统计）、`localStorage` 偏好键名、浏览器模型缓存，以及宿主机只读公共模型镜像路径（无任何用户数据）。
+- **「客户端本地存储与缓存位置」折叠子块（默认关闭）**：点击可展开查看浏览器向量库（`IndexedDB dsh-name-tag-vectors` 及目标/向量数统计）、`localStorage` 偏好键名、浏览器模型缓存，以及宿主机只读公共模型镜像路径（`FastSAM-s.onnx` 与 `depthpro2-s-fp16.onnx`，无任何用户数据）。
 
 #### D. 右侧功能区 — 第二张卡：「距离控制」（`DistanceControlCard`）
 - 位于「颗粒度」卡片正上方，由浏览器端侧 **DepthPro2-S ONNX（FP16）** 驱动（`onnxruntime-web` WebGPU/WASM，经 `OrtExecutionMutex` 与 `FastSAM-s` 安全串行，支持三级本地优先缓存与手动「导入深度 .onnx」；注：Apple DepthPro2 权重仅限非商业科研使用）。
@@ -323,5 +331,5 @@ pnpm dsh web
 
 #### F. 弹窗与浮动口袋
 - **「目标标记」模态框（`TargetTagModal`）**：左栏 **2×3** 透明背景原图与 5 项增强预览，右栏必填 **「标题 *」** 与 **「介绍 *」** 输入框，点 **「保存」** 编码入库。
-- **「向量数据库内容」模态框（`VectorDbModal`）**：5 列展示 FAISS 索引与元数据，支持拖拽 `title` / `description` 右边界调宽与点击 `timestamp` 排序。
+- **「向量数据库内容」模态框（`VectorDbModal`）**：5 列展示浏览器 IndexedDB 向量索引与元数据，支持拖拽 `title` / `description` 右边界调宽与点击 `timestamp` 排序。
 - **「口袋」浮动窗口（`PocketFloatingWindow`）**：高对比度主色顶栏、可全屏拖动的窄条浮动窗，从上到下展示命中物件的原始摄像头截图（保留背景）及下方对应的数据库 `title`。
